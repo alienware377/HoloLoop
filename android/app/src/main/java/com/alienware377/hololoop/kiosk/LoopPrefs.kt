@@ -91,6 +91,18 @@ class LoopPrefs(context: Context) {
         get() = SleepSchedule.Settings.fromJson(p.getString("sleep", null))
         set(v) = p.edit().putString("sleep", v.toJson()).apply()
 
+    /** The last manual sleep (true) or wake (false) and when it runs out (null = at the next button press). */
+    var sleepOverride: Pair<Boolean, Long?>?
+        get() = if (!p.contains("sleepOverride")) null
+            else p.getBoolean("sleepOverride", false) to p.getLong("sleepOverrideUntil", 0L).takeIf { it > 0 }
+        set(v) = p.edit().apply {
+            if (v == null) { remove("sleepOverride"); remove("sleepOverrideUntil") }
+            else {
+                putBoolean("sleepOverride", v.first)
+                v.second?.let { putLong("sleepOverrideUntil", it) } ?: remove("sleepOverrideUntil")
+            }
+        }.apply()
+
     /** Where long videos were, so a restart continues mid-film. key -> ms */
     fun resumeAt(key: String): Long = p.getLong("resume_$key", 0)
     fun setResume(key: String, ms: Long) { p.edit().putLong("resume_$key", ms).apply() }

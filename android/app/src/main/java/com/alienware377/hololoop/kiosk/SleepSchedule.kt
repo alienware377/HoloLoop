@@ -86,6 +86,16 @@ object SleepSchedule {
         return scheduledAsleep(s, c)
     }
 
-    fun sleepNow(s: Settings) { override = if (scheduledAsleep(s)) null else true to nextChange(s) }
-    fun wakeNow(s: Settings) { override = if (scheduledAsleep(s)) false to nextChange(s) else null }
+    fun sleepNow(s: Settings) = setOverride(if (scheduledAsleep(s)) null else true to nextChange(s))
+    fun wakeNow(s: Settings) = setOverride(if (scheduledAsleep(s)) false to nextChange(s) else null)
+
+    /** Hears every manual sleep/wake, so it can be saved and outlive an app restart or update. */
+    var onOverride: ((Pair<Boolean, Long?>?) -> Unit)? = null
+
+    private fun setOverride(o: Pair<Boolean, Long?>?) { override = o; onOverride?.invoke(o) }
+
+    /** Puts back a manual sleep/wake saved before a restart. One that has already run out is dropped. */
+    fun restore(o: Pair<Boolean, Long?>?, now: Long = System.currentTimeMillis()) {
+        override = o?.takeIf { (_, until) -> until == null || now < until }
+    }
 }

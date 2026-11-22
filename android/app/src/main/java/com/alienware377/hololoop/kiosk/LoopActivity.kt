@@ -138,6 +138,10 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         bindViews()
         root = findViewById<View>(R.id.root).apply { isFocusableInTouchMode = true; defaultFocusHighlightEnabled = false; requestFocus() }
         goPower = GoPower(this).also { it.onAccess = { ok -> if (ok) syncGoScreen(); render() } }
+        // a Go button wake (or Sleep now) must survive an update or crash restart
+        SleepSchedule.restore(prefs.sleepOverride)
+        val store = prefs
+        SleepSchedule.onOverride = { store.sleepOverride = it }
         asleep = SleepSchedule.asleep(prefs.sleep)
         displayListener = ExternalDisplays.registerListener(this) { main.post { refreshPresentation() } }
         refreshPresentation()
@@ -1057,7 +1061,11 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             current = null; prefs.currentKey = it.key
             note("Plug the Go in and \"${it.name}\" plays first.", 10_000); return
         }
-        if (asleep) { wakeCache = null; SleepSchedule.wakeNow(prefs.sleep); asleep = SleepSchedule.asleep(prefs.sleep) }
+        if (asleep) {
+            wakeCache = null; SleepSchedule.wakeNow(prefs.sleep); asleep = SleepSchedule.asleep(prefs.sleep)
+            // not setAsleep(false): that would start the old video first. The Go screen still has to come back on.
+            if (!asleep) { Log.i(TAG, "wake"); goScreenOff = false; syncGoScreen() }
+        }
         play(it); render()
     }
 
