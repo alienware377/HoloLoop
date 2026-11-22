@@ -17,6 +17,9 @@ import java.util.concurrent.TimeUnit
 /** Videos the PC stops listing stay on the phone this long before they are deleted. */
 private const val PRUNE_AFTER_MS = 3L * 24 * 3600 * 1000
 
+/** Room left free on the phone itself, so app updates still install (Android refuses them below ~0.5 GB). */
+private const val PHONE_RESERVE = 2L shl 30
+
 private const val FAT32_FULL = "%s is over 4 GB, which a FAT32 flash drive can't hold. Format the drive as exFAT."
 
 /** One finished 3D video (or still) as the PC lists it. */
@@ -207,9 +210,11 @@ class PcLink(private val context: Context, private val prefs: LoopPrefs) {
         var have = if (part.exists()) part.length() else 0L
         if (have > it.size) { part.delete(); have = 0 }
         if (target != phoneDir && it.size >= (4L shl 30) && fat32(target)) throw StorageError(FAT32_FULL.format(it.name))
-        if (target.usableSpace < it.size - have + (256L shl 20))
-            throw StorageError("Not enough room for ${it.name} on the ${if (target == phoneDir) "phone" else "flash drive"} " +
-                "(${(it.size - have) shr 20} MB needed, ${target.usableSpace shr 20} MB free).")
+        val onPhone = target == phoneDir
+        if (target.usableSpace < it.size - have + (if (onPhone) PHONE_RESERVE else 256L shl 20))
+            throw StorageError("Not enough room for ${it.name} on the ${if (onPhone) "phone" else "flash drive"} " +
+                "(${(it.size - have) shr 20} MB needed, ${target.usableSpace shr 20} MB free" +
+                (if (onPhone) ", 2 GB stays free for app updates)." else ")."))
         if (have == it.size && have > 0) {           // finished last time, only the rename was missing
             if (out.exists()) out.delete()
             if (part.renameTo(out)) { partFor.delete(); onProgress(have, it.size); return out }
