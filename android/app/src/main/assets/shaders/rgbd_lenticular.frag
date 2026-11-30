@@ -8,7 +8,7 @@
 // gaps fill with background instead of a ghost copy. The search runs once per
 // pixel at the green subpixel's view; red and blue reuse the depth it found.
 // Kept in step with HoloLoop's PC player (src/player/shaders.js). The phone reads depth from a
-// one-channel copy (dtex) and builds a program per edge mode and step count (EDGE_FIX, ITERATIONS).
+// one-channel copy (dtex) and builds a program per edge mode, step count and REFINE.
 precision highp float;
 precision highp sampler2D;
 
@@ -38,6 +38,9 @@ uniform int iterations;      // ray-march steps
 const int edgeFix = EDGE_FIX;
 #else
 uniform int edgeFix;         // 3D edge fixing, see the block below (0 = off, the original look)
+#endif
+#ifndef REFINE
+#define REFINE 0             // 1 = smoother surfaces (edge modes 1-3 only)
 #endif
 uniform vec3 mapU;           // shown picture q (0..1) -> colour uv: u = dot(mapU,(q,1)), v = dot(mapV,(q,1))
 uniform vec3 mapV;           // (crop, pan, zoom and quarter turns from the framing)
@@ -154,18 +157,45 @@ vec3 rgbdColor(vec2 uv, vec3 vl) {
         // (inside the loop a GPU wave can repeat the 5 refine reads once per different hit step
         // among its pixels, and neighbouring pixels are different views). Same result as before.
         // The z = 1 step only ever hits pure-white depth, so the fixes skip it (one read saved).
+#if REFINE
+        float fa = 0.0, fb = 0.0;             // depth minus ray height at a and b
+#endif
         for (int i = (edgeFix == 0 ? 0 : 1); i <= 48; i++) {
             if (float(i) > n) break;
             float zi = 1.0 - float(i) / n;
             b = zi;
+#if REFINE
+            fb = depthAt(vec2(uv.x - kg * (zi - focus), uv.y)) - zi;
+            if (fb >= 0.0) { hit = true; break; }
+            a = zi; fa = fb;
+#else
             if (depthAt(vec2(uv.x - kg * (zi - focus), uv.y)) >= zi) { hit = true; break; }
             a = zi;
+#endif
         }
         if (hit) {
+#if REFINE
+            // Smoother surfaces: four halvings, then the straight line between the two ends gives
+            // the crossing, which is exact on a smooth slope (no fine stair steps on slanted
+            // surfaces). Across a depth jump that line means nothing, so there a fifth halving
+            // gives the same answer as before. One read fewer on most pixels.
+            if (a >= 1.0) fa = fb + b - 1.0;  // the skipped z = 1 step: take the hit's depth for it
+            for (int j = 0; j < 4; j++) {
+                float m = 0.5 * (a + b);
+                float fm = depthAt(vec2(uv.x - kg * (m - focus), uv.y)) - m;
+                if (fm >= 0.0) { b = m; fb = fm; } else { a = m; fa = fm; }
+            }
+            if ((fb + b) - (fa + a) < 0.03) b += (a - b) * fb / max(fb - fa, 1e-6);
+            else {
+                float m = 0.5 * (a + b);
+                if (depthAt(vec2(uv.x - kg * (m - focus), uv.y)) >= m) b = m;
+            }
+#else
             for (int j = 0; j < 5; j++) {
                 float m = 0.5 * (a + b);
                 if (depthAt(vec2(uv.x - kg * (m - focus), uv.y)) >= m) b = m; else a = m;
             }
+#endif
         }
         z = hit ? b : 0.0;
     } else z = depthAt(uv);

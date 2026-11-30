@@ -62,14 +62,14 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
 
     private var quiltProgram = 0
     private var quadVbo = 0
-    // The RGBD shader is built once per edge mode and step count, with those as constants: each
-    // program then holds only the code its mode runs, and its ray march has a fixed length.
+    // The RGBD shader is built once per edge mode, step count and refine, with those as constants:
+    // each program then holds only the code its mode runs, and its ray march has a fixed length.
     private var rgbdSource = ""
     private val rgbdPrograms = HashMap<Int, Int>()
     private val uniforms = HashMap<Int, HashMap<String, Int>>()
 
-    private fun rgbdProgram(edgeFix: Int, iterations: Int): Int = rgbdPrograms.getOrPut(edgeFix * 1000 + iterations) {
-        val defines = "#define EDGE_FIX $edgeFix\n#define ITERATIONS $iterations\n"
+    private fun rgbdProgram(edgeFix: Int, iterations: Int, refine: Boolean): Int = rgbdPrograms.getOrPut(edgeFix * 1000 + iterations + (if (refine) 100_000 else 0)) {
+        val defines = "#define EDGE_FIX $edgeFix\n#define ITERATIONS $iterations\n#define REFINE ${if (refine) 1 else 0}\n"
         val at = rgbdSource.indexOf('\n') + 1      // after #version
         GlUtil.link(GlUtil.loadAsset(context, "shaders/lenticular.vert"), rgbdSource.substring(0, at) + defines + rgbdSource.substring(at))
     }
@@ -90,6 +90,8 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
     fun seekTo(ms: Long) { (texture as? VideoTexture)?.seekTo(ms) }
 
     private var fxPass = FxPass()
+    private var outline = OutlinePass(context)
+    private var focusProbe = FocusProbe(context)
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glClearColor(0f, 0f, 0f, 1f)
@@ -98,6 +100,8 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
         rgbdPrograms.clear(); uniforms.clear()      // a new GL context: the old ones are gone
         quadVbo = GlUtil.fullscreenQuadVbo()
         fxPass = FxPass()
+        outline = OutlinePass(context)
+        focusProbe = FocusProbe(context)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -106,6 +110,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
     }
 
     private var frames = 0
+    private var shownFocus = 0.5f       // the glass focus last drawn with (for the stats line)
     private var passes = 0
     private var fpsSince = 0L
 
@@ -151,7 +156,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
         val now = System.nanoTime()
         if (fresh) freshAtNs = now
         if (now - fpsSince > 10_000_000_000L) {
-            if (fpsSince > 0) android.util.Log.i("HoloLoop", "draw %.1f/s, new frames %.1f/s, edges ${lk?.edgeFix ?: 0}".format(frames * 1e9 / (now - fpsSince), passes * 1e9 / (now - fpsSince)))
+            if (fpsSince > 0) android.util.Log.i("HoloLoop", "draw %.1f/s, new frames %.1f/s, edges ${lk?.edgeFix ?: 0}, focus %.2f".format(frames * 1e9 / (now - fpsSince), passes * 1e9 / (now - fpsSince), shownFocus))
             fpsSince = now; frames = 0; passes = 0
         }
 
@@ -160,16 +165,45 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
         if (moving != animating) { animating = moving; if (moving) onAnimating?.invoke() }
         val src = if (fxs != null) fxPass.apply(texId, tex.texW, tex.texH, item.depthLoc, fxs) else texId
         // depth from the one-channel copy when there is one (filters move the depth, so then from their picture)
-        val depthId = if (fxs == null) tex.depthTex.takeIf { it != 0 } ?: src else src
+        var depthId = if (fxs == null) tex.depthTex.takeIf { it != 0 } ?: src else src
+        if (item.isRgbd) updateFraming(item, tex)
+        var focus = lk?.focus ?: item.focus
+        if (item.isRgbd && lk != null) {
+            val inv = item.depthInversion != lk.depthInvert
+            // thicker outlines: along the picture's sideways direction (the framing map's first column)
+            depthId = outline.apply(depthId, tex.texW, tex.texH, item.depthLoc, inv, lk.outline, fmap[0], fmap[3], fresh || fxs != null, item)
+            if (lk.followPerson > 0) {
+                val first = focusProbe.waiting
+                focus = focusProbe.focus(item, depthId, item.depthLoc, inv, fmap, lk.focus, lk.followPerson / 100f, fresh)
+                // the first reading of an item: draw once more to pick it up (a still or a paused video has no next frame)
+                if (!first && focusProbe.waiting && !fresh) poked = true
+            }
+        }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, surfaceW, surfaceH)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        drawHologram(item, tex, src, depthId, lk)
+        drawHologram(item, tex, src, depthId, lk, focus)
+        shownFocus = focus
+        if (poked) onChange?.invoke()
     }
 
-    private fun drawHologram(item: HologramItem, tex: HologramTexture, texId: Int, depthId: Int, lk: Look?) {
+    /** The RGBD framing for this moment into [fmap]: crop, pan, zoom, or a quarter turn to keep people upright. */
+    private fun updateFraming(item: HologramItem, tex: HologramTexture) {
+        val fr = item.framing
+        val colorAspect = rgbdColorAspect(item, tex)
+        if (fr != null) fr.mapAt((tex as? VideoTexture)?.mediaTimeSec() ?: 0f, item.frameMode, colorAspect * 1000f, 1000f, fmap)
+        else if (item.frameMode == "turnfit") com.alienware377.hololoop.model.Framing.turnFitWhole(colorAspect, fmap)
+        else com.alienware377.hololoop.model.Framing.identity(colorAspect, fmap)
+        if (item !== loggedFramingFor) {
+            loggedFramingFor = item
+            android.util.Log.i("HoloLoop", "framing ${if (fr != null) "on" else "none"} mode=${item.frameMode} map=${fmap.joinToString { "%.3f".format(it) }}")
+        }
+    }
+
+    private fun drawHologram(item: HologramItem, tex: HologramTexture, texId: Int, depthId: Int, lk: Look?, focus: Float) {
         val isRgbd = item.isRgbd
-        val program = if (isRgbd) rgbdProgram(lk?.edgeFix ?: 0, lk?.iterations ?: 14) else quiltProgram
+        val edgeFix = lk?.edgeFix ?: 0
+        val program = if (isRgbd) rgbdProgram(edgeFix, lk?.iterations ?: 14, lk?.smoothSurfaces == true && edgeFix in 1..3) else quiltProgram
         GLES30.glUseProgram(program)
         GLES30.glViewport(0, 0, surfaceW, surfaceH)
 
@@ -186,17 +220,8 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
 
         // quad size on the panel: whole picture (letterbox) or fill (crop), then zoom
         val deviceAspect = calibration.screenAspect
-        // RGBD framing for this moment: crop, pan, zoom, or a quarter turn to keep people upright
-        val fr = item.framing
-        val colorAspect = if (isRgbd) rgbdColorAspect(item, tex) else 1f
+        // RGBD framing: [fmap], worked out in onDrawFrame
         val turnFit = isRgbd && item.frameMode == "turnfit"
-        if (isRgbd && fr != null) fr.mapAt((tex as? VideoTexture)?.mediaTimeSec() ?: 0f, item.frameMode, colorAspect * 1000f, 1000f, fmap)
-        else if (turnFit) com.alienware377.hololoop.model.Framing.turnFitWhole(colorAspect, fmap)
-        else com.alienware377.hololoop.model.Framing.identity(colorAspect, fmap)
-        if (item !== loggedFramingFor) {
-            loggedFramingFor = item
-            android.util.Log.i("HoloLoop", "framing ${if (fr != null) "on" else "none"} mode=${item.frameMode} map=${fmap.joinToString { "%.3f".format(it) }}")
-        }
         val contentAspect = if (isRgbd) fmap[6] else item.viewAspect
         val wider = contentAspect > deviceAspect
         // fit: the long side touches the edges; fill: the short side does
@@ -233,7 +258,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
             val inv = item.depthInversion != (lk?.depthInvert == true)
             GLES30.glUniform1i(loc(program, "depth_inversion"), if (inv) 1 else 0)
             uf(program, "depthiness", (lk?.depthiness ?: item.depthiness) * lensDepth)
-            uf(program, "focus", lk?.focus ?: item.focus)
+            uf(program, "focus", focus)
             GLES30.glUniform1i(loc(program, "iterations"), lk?.iterations ?: 14)
             GLES30.glUniform1i(loc(program, "edgeFix"), lk?.edgeFix ?: 0)
             // one pixel of the REAL colour picture (the texture can be a resampled guess in size)
@@ -283,7 +308,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
 
     /** Free the decoder and textures (GL thread). */
     fun release() {
-        texture?.release(); texture = null; currentItem = null; fxPass.release()
+        texture?.release(); texture = null; currentItem = null; fxPass.release(); outline.release(); focusProbe.release()
         for (p in rgbdPrograms.values) GLES30.glDeleteProgram(p)
         rgbdPrograms.clear(); uniforms.clear()
     }

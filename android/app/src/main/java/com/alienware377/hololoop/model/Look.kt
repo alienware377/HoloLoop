@@ -19,8 +19,16 @@ data class Look(
     val steady: Int = 1,
     /** The same where something moves (the edge against the background). 0 off, 1 light, 2 strong. */
     val steadyMove: Int = 1,
+    /** Smoother surfaces: a finer last step where the 3D finds each point's depth (edge modes 1-3). */
+    val smoothSurfaces: Boolean = true,
+    /** Thicker outlines: near things' depth grows this many pixels sideways, so a person's rim moves with them. 0 off. */
+    val outline: Int = 3,
+    /** Focus on the person: 0..100 % of the way from [focus] alone to keeping the main person on the glass. */
+    val followPerson: Int = 100,
 ) {
     companion object {
+        val OUTLINE_MODES = listOf(0 to "Off", 2 to "Light", 3 to "Normal", 5 to "Strong")
+        val FOLLOW_MODES = listOf(0 to "Off", 50 to "Half", 100 to "Full")
         /** Names for [edgeFix], in order. */
         val STEADY_MODES = listOf("Off", "Normal", "Strong")
         val MOVE_MODES = listOf("Off", "Light", "Strong")

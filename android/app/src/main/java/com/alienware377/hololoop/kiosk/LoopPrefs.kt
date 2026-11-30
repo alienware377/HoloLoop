@@ -106,6 +106,7 @@ class LoopPrefs(context: Context) {
             put("fit", if (l.fill) "fill" else "fit"); put("zoom", l.zoom.toDouble())
             put("iterations", l.iterations); put("depthInvert", l.depthInvert); put("filterEdge", l.filterEdge)
             put("edgeFix", l.edgeFix); put("steady", l.steady); put("steadyMove", l.steadyMove)
+            put("smoothSurfaces", l.smoothSurfaces); put("outline", l.outline); put("followPerson", l.followPerson)
         }.toString()
 
         fun lookFrom(s: String?): Look {
@@ -124,6 +125,9 @@ class LoopPrefs(context: Context) {
             edgeFix = o.optInt("edgeFix", 2).takeIf { it in Look.EDGE_MODES.indices } ?: 2,
             steady = o.optInt("steady", 1).takeIf { it in Look.STEADY_MODES.indices } ?: 1,
             steadyMove = o.optInt("steadyMove", 1).takeIf { it in Look.MOVE_MODES.indices } ?: 1,
+            smoothSurfaces = o.optBoolean("smoothSurfaces", true),
+            outline = o.optInt("outline", 3).coerceIn(0, 8),
+            followPerson = o.optInt("followPerson", 100).coerceIn(0, 100),
         )
     }
 }
