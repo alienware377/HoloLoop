@@ -39,6 +39,10 @@ class LoopPrefs(context: Context) {
     var keepCool: Boolean
         get() = p.getBoolean("keepCool", true)
         set(v) = p.edit().putBoolean("keepCool", v).apply()
+    /** The depth curve's options (graph, ready-made curves, reset) are unfolded in the 3D look section. */
+    var depthCurveOpen: Boolean
+        get() = p.getBoolean("depthCurveOpen", false)
+        set(v) = p.edit().putBoolean("depthCurveOpen", v).apply()
     /** The notification permission was asked once (Android 13 and newer); not asked again. */
     var askedNotifications: Boolean
         get() = p.getBoolean("askedNotifications", false)

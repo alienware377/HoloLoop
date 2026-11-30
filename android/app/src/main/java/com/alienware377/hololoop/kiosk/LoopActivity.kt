@@ -1115,7 +1115,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         showMove()
         // the depth curve: nine dots to drag, under the 3D look switches
         val lookSection = findViewById<android.widget.LinearLayout>(R.id.secLookBody)
-        val depthPanel = DepthCurvePanel(this, { prefs.look }, { pushLook(it) })
+        val depthPanel = DepthCurvePanel(this, { prefs.look }, { pushLook(it) }, { prefs.depthCurveOpen }, { prefs.depthCurveOpen = it })
         lookSection.addView(depthPanel.build(), lookSection.indexOfChild(flip) + 1)
         val coolBtn = findViewById<MaterialButton>(R.id.coolBtn)
         val coolFps = findViewById<Slider>(R.id.coolFpsSlider)
@@ -1198,7 +1198,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     private val sections = ArrayList<Section>()
 
     private fun bindSections() {
-        for (key in listOf("Pc", "Look", "Sound", "Sleep", "Phone")) {
+        for (key in listOf("Pc", "Look", "Sound", "Sleep", "Phone", "Cool")) {
             fun id(n: String) = resources.getIdentifier("sec$key$n", "id", packageName)
             val sec = Section(findViewById(id("Header")), findViewById(id("Body")), findViewById(id("Chevron")), findViewById(id("Summary")))
             sections += sec
@@ -1451,6 +1451,13 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             (pickerAdapter.list !== items || pickerAdapter.playingKey != current?.key)) refreshPicker()
     }
 
+    /** What the Cool mode section shows when it is closed. */
+    private fun coolSummary(): String {
+        val rate = if (prefs.coolMode) "${prefs.coolFps} fps" else "off"
+        val keep = if (prefs.keepCool) "keeps the phone cool" else "phone not watched"
+        return "Cool mode $rate, $keep" + (coolingFps?.let { ", now $it fps" } ?: "")
+    }
+
     private fun renderSummaries(linked: Boolean) {
         if (sections.size < 5) return
         val l = prefs.look
@@ -1476,6 +1483,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
                 (if (w.days.size == 7) ", every day" else ", ${w.days.size} days a week") +
                 (if (asleep) ", asleep now" else "")
         sections[4].summary.text = "Starts with the phone: " + (if (prefs.autoStart && Settings.canDrawOverlays(this)) "on" else "off")
+        if (sections.size > 5) sections[5].summary.text = coolSummary()
     }
 
     companion object { private const val TAG = "HoloLoop"; private const val HOLD_MS = 500L

@@ -3,9 +3,11 @@ package com.alienware377.hololoop.kiosk
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.alienware377.hololoop.R
 import com.alienware377.hololoop.model.DepthCurve
 import com.alienware377.hololoop.model.Look
 import com.google.android.material.button.MaterialButton
@@ -16,10 +18,14 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The depth curve in the phone's 3D look section: a switch, the nine-dot graph to drag, ready-made
- * curves and a reset. [look] reads the settings in use, [change] changes them (as this phone's own).
+ * The depth curve in the phone's 3D look section: a switch with a chevron beside it, which folds the nine-dot
+ * graph to drag, the ready-made curves and the reset away (folded to begin with). [look] reads the settings in use, [change] changes them (as this phone's own).
  */
-class DepthCurvePanel(private val ctx: Context, private val look: () -> Look, private val change: ((Look) -> Look) -> Unit) {
+class DepthCurvePanel(
+    private val ctx: Context, private val look: () -> Look, private val change: ((Look) -> Look) -> Unit,
+    /** Whether the options are unfolded, and a way to remember it. */
+    private val open: () -> Boolean = { true }, private val setOpen: (Boolean) -> Unit = {},
+) {
 
     private val dp = ctx.resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
@@ -64,12 +70,29 @@ class DepthCurvePanel(private val ctx: Context, private val look: () -> Look, pr
             text = "Depth curve"; setTextColor(TEXT)
             setOnCheckedChangeListener { _, on -> if (!syncing) edit { it.copy(depthCurveOn = on) } }
         }
-        col.addView(switch)
-        col.addView(label(HELP, 13f, DIM))
+        // the switch stays where it is; the chevron beside it folds everything below
+        val head = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(switch, LinearLayout.LayoutParams(0, -2, 1f))
+        val chevron = TextView(ctx, null, 0, R.style.LoopChevron).apply {
+            setPadding(px(14), px(8), px(6), px(8))
+            contentDescription = "Show or hide the depth curve options"
+            rotation = if (open()) 90f else 0f
+        }
+        head.addView(chevron, LinearLayout.LayoutParams(-2, -2))
+        col.addView(head)
+        val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; visibility = if (open()) View.VISIBLE else View.GONE }
+        col.addView(body)
+        chevron.setOnClickListener {
+            val now = body.visibility != View.VISIBLE
+            body.visibility = if (now) View.VISIBLE else View.GONE
+            chevron.animate().rotation(if (now) 90f else 0f).setDuration(150).start()
+            setOpen(now)
+        }
+        body.addView(label(HELP, 13f, DIM))
         graph = CurveView(ctx, source)
-        col.addView(graph, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) })
+        body.addView(graph, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(6) })
 
-        col.addView(label("Ready-made curves", 13f, DIM).apply { setPadding(0, px(8), 0, 0) })
+        body.addView(label("Ready-made curves", 13f, DIM).apply { setPadding(0, px(8), 0, 0) })
         val group = ChipGroup(ctx).apply { isSingleSelection = true }
         chips = DepthCurve.PRESETS.map { p ->
             Chip(ctx, null, com.google.android.material.R.attr.chipStyle).apply {
@@ -77,8 +100,8 @@ class DepthCurvePanel(private val ctx: Context, private val look: () -> Look, pr
                 setOnClickListener { if (!syncing) edit { it.copy(depthCurve = p.points, depthCurveOn = true) } }
             }.also { group.addView(it) }
         }
-        col.addView(group)
-        col.addView(MaterialButton(ctx, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+        body.addView(group)
+        body.addView(MaterialButton(ctx, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
             text = "Reset depth curve"; setOnClickListener { edit { it.copy(depthCurve = DepthCurve.IDENTITY) } }
         })
         refresh()

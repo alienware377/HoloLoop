@@ -469,36 +469,6 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/coolBtn"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp" />
-
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/coolFpsSlider"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:stepSize="1"
-                    android:valueFrom="12"
-                    android:valueTo="45" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/heatBtn"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp" />
-
-                <TextView
-                    android:id="@+id/heatStatus"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textColor="#98A0B3"
-                    android:textSize="13sp" />
-
                 <TextView
                     android:id="@+id/lensAlignLabel"
                     android:layout_width="wrap_content"
@@ -544,6 +514,89 @@
                     android:layout_marginTop="6dp"
                     android:text="@string/loop_test_pattern" />
             
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Cool -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/loop_card"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/secCoolHeader"
+                    style="@style/LoopSectionHeader"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/LoopSectionTitle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Cool mode" />
+
+                        <TextView
+                            android:id="@+id/secCoolSummary"
+                            style="@style/LoopSectionSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/secCoolChevron"
+                        style="@style/LoopChevron"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/secCoolBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:paddingBottom="16dp"
+                    android:visibility="gone">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/coolBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+
+                <com.google.android.material.slider.Slider
+                    android:id="@+id/coolFpsSlider"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:stepSize="1"
+                    android:valueFrom="12"
+                    android:valueTo="45" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/heatBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+
+                <TextView
+                    android:id="@+id/heatStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textColor="#98A0B3"
+                    android:textSize="13sp" />
+
                 </LinearLayout>
             </LinearLayout>
 
