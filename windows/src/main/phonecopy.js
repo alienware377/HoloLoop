@@ -14,6 +14,7 @@ const { FFMPEG, pickSmallEncoder } = require('../convert/media');
 
 let allowed = () => true;
 let current = null;                  // { id, name, out, proc, done, total }
+let held = false;                    // a move of the folders needs everything quiet
 const listeners = new Set();
 let lastStatus = { state: 'idle' };
 function emit(s) { lastStatus = s; for (const l of listeners) { try { l(s); } catch {} } }
@@ -139,16 +140,30 @@ async function tick() {
   if (current) {
     // stop when paused, or when the chosen quality changed under us
     const s = settings();
-    if (!s.compress || s.mbps !== current.mbps || !allowed() || config.get().convert.paused) { current.cancelled = true; try { current.proc?.kill(); } catch {} }
+    if (!s.compress || s.mbps !== current.mbps || !allowed() || config.get().convert.paused || held) { current.cancelled = true; try { current.proc?.kill(); } catch {} }
     return;
   }
-  if (!settings().compress || config.get().convert.paused || !allowed()) { emit({ state: 'idle' }); return; }
+  if (!settings().compress || config.get().convert.paused || !allowed() || held) { emit({ state: 'idle' }); return; }
   const it = next();
   if (!it) { emit({ state: 'idle' }); return; }
   busy = true;
   try { await make(it); } catch (e) { log.warn('phone copy: ' + e.message); current = null; failed.add(it.id); }
   busy = false;
   setTimeout(tick, 500);
+}
+
+/** Stop making phone copies until hold(false); idle() says when the running one has stopped. */
+function hold(on) {
+  held = !!on;
+  if (held && current) { current.cancelled = true; try { current.proc?.kill(); } catch {} }
+  else if (!held) setTimeout(tick, 200);
+}
+function idle() {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const look = () => { if ((!current && !busy) || Date.now() - t0 > 30000) return resolve(); setTimeout(look, 200); };
+    look();
+  });
 }
 
 /** Everything the slider's size estimate needs, per item: original size and length. */
@@ -165,4 +180,4 @@ function start(allowFn) {
   setTimeout(tick, 5000);
 }
 
-module.exports = { start, tick, forPhone, fileFor, describe, sizes, status: () => lastStatus, onStatus: (f) => { listeners.add(f); return () => listeners.delete(f); } };
+module.exports = { start, tick, hold, idle, forPhone, fileFor, describe, sizes, status: () => lastStatus, onStatus: (f) => { listeners.add(f); return () => listeners.delete(f); } };

@@ -30,6 +30,7 @@ const schedule = require('./schedule');
 const converter = require('./converter');
 const phonecopy = require('./phonecopy');
 const power = require('./power');
+const mover = require('./mover');
 
 const BUILD = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'build-info.json'), 'utf8')); } catch { return { stamp: 'dev' }; } })();
 
@@ -225,7 +226,7 @@ function buildTray() {
 app.whenReady().then(async () => {
   log.prune();
   log.info(`HoloLoop ${app.getVersion()} build ${BUILD.stamp} starting${DEV ? ' (dev)' : ''}; data ${P.root}`);
-  config.load(); library.load(); library.rescan();
+  config.load(); library.load(); mover.recover(); library.rescan();
   cal = calibration.load();
   log.info(cal ? `calibration ${cal.raw.serial} from ${cal.source}${cal.live ? '' : ' (cached)'}` : 'no calibration yet: plug the Go in over USB once');
 
@@ -266,3 +267,4 @@ Object.assign(hub, {
   playerWindow: () => playerWin,
   dialog, shell, app,
 });
+mover.init(hub);

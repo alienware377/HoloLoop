@@ -159,4 +159,4 @@ function onLibrary() {
 function attach(sendFn) { send = sendFn; }
 function onState(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
-module.exports = { attach, state, next, prev, playId, play, pickNext, setAsleep, setActive, pause, resume, onStarted, onEnded, onProgress, onError, onStalled, onLibrary, onState, playerItem };
+module.exports = { attach, state, isActive: () => st.active, next, prev, playId, play, pickNext, setAsleep, setActive, pause, resume, onStarted, onEnded, onProgress, onError, onStalled, onLibrary, onState, playerItem };

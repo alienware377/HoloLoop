@@ -75,6 +75,7 @@ function state(req) {
     remote,
     blocker: hub.blocker?.summary?.() || null,
     startup: hub.startup?.status?.() || null,
+    move: hub.mover.describe(),
   };
 }
 
@@ -172,6 +173,7 @@ async function api(req, res, url) {
     }
     case '/api/library': {
       const a = body.action;
+      if ((a === 'addFolder' || a === 'removeFolder') && hub.mover.busy()) return send(res, 409, { error: hub.mover.busyWhy() });
       if (a === 'add') L.addPaths(body.paths || []);
       else if (a === 'addFolder') L.addFolder(body.path);
       else if (a === 'removeFolder') L.removeFolder(body.path);
@@ -194,6 +196,7 @@ async function api(req, res, url) {
     }
     case '/api/dialog': {
       if (!isLocal(req)) return send(res, 403, { error: 'only on the PC itself' });
+      if (body.type === 'folder' && hub.mover.busy()) return send(res, 409, { error: hub.mover.busyWhy() });
       const win = hub.ui?.controlWindow?.();
       const r = await hub.dialog.showOpenDialog(win || undefined, body.type === 'folder'
         ? { title: 'Pick a folder to loop', properties: ['openDirectory'] }
@@ -205,8 +208,32 @@ async function api(req, res, url) {
     }
     case '/api/pickCacheDir': {
       if (!isLocal(req)) return send(res, 403, { error: 'only on the PC itself' });
+      if (hub.mover.busy()) return send(res, 409, { error: hub.mover.busyWhy() });
       const r = await hub.dialog.showOpenDialog(hub.ui?.controlWindow?.() || undefined, { title: 'Where should 3D copies be kept?', properties: ['openDirectory', 'createDirectory'] });
       if (!r.canceled) hub.config.update({ convert: { cacheDir: r.filePaths[0] } });
+      return ok();
+    }
+    case '/api/move/pick': {
+      if (!isLocal(req)) return send(res, 403, { error: 'only on the PC itself' });
+      const r = await hub.dialog.showOpenDialog(hub.ui?.controlWindow?.() || undefined, { title: 'Where should the videos go?', properties: ['openDirectory', 'createDirectory'] });
+      return send(res, 200, r.canceled ? { canceled: true } : { path: r.filePaths[0] });
+    }
+    case '/api/move/plan': {
+      if (!isLocal(req)) return send(res, 403, { error: 'only on the PC itself' });
+      if (hub.mover.busy()) return send(res, 409, { error: hub.mover.busyWhy() });
+      return send(res, 200, await hub.mover.plan(body.dest));
+    }
+    case '/api/move/start': case '/api/move/resume': case '/api/move/cancel': case '/api/move/forget': case '/api/move/keep': case '/api/move/trash': {
+      if (!isLocal(req)) return send(res, 403, { error: 'only on the PC itself' });
+      const what = route.slice('/api/move/'.length);
+      try {
+        if (what === 'start') await hub.mover.start(body.dest);
+        else if (what === 'resume') await hub.mover.resume();
+        else if (what === 'cancel') await hub.mover.cancel();
+        else if (what === 'forget') hub.mover.forget();
+        else if (what === 'keep') hub.mover.keepOld();
+        else await hub.mover.trashOld();
+      } catch (e) { return send(res, 409, { error: e.message }); }
       return ok();
     }
     case '/api/calibration': {
@@ -382,6 +409,7 @@ async function init(h) {
   hub.converter.onStatus(broadcast);
   hub.phonecopy.onStatus(broadcast);
   hub.config.onChange(broadcast);
+  hub.mover.onStatus(broadcast);
   await listen();
   setInterval(broadcast, 5000);
 }

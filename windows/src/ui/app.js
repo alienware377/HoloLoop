@@ -236,6 +236,8 @@ function pageLibrary() {
       <button class="ghost" data-act="rescan">${ico('refresh')}Check folders now</button>
     </div>
     ${folders ? `<div class="card"><h2 style="margin-bottom:10px">Watched folders</h2><div class="rows">${folders}</div></div>` : ''}
+    ${S.local && !GO ? `<div class="card"><div class="card-h"><h2>Another drive</h2><button class="ghost" data-act="moveOpen">${ico('folder')}Move videos to another drive</button></div>
+      <p class="muted" style="margin:0">Moves your watched folders and the 3D copies, with everything in them, to a new place. Your old folders are not deleted.</p></div>` : ''}
     ${items.length ? `<div class="rows">${rows}</div>` : '<div class="empty">No videos yet.</div>'}`;
 }
 
@@ -263,7 +265,7 @@ function pageConvert() {
     </div>
     <div class="card"><h2>Where 3D copies go</h2>
       <p class="muted" style="margin:6px 0 10px; overflow-wrap:anywhere">${esc(c.cacheDir)}</p>
-      ${S.local ? `<button class="ghost" data-act="pickCache">${ico('folder')}Change folder</button>` : ''}
+      ${S.local ? `<div class="btns" style="margin-top:0"><button class="ghost" data-act="pickCache">${ico('folder')}Change folder</button><button class="ghost" data-act="moveOpen">${ico('folder')}Move videos to another drive</button></div>` : ''}
       <p class="tip">Copies are named <code>name.xxxx_rgbd.mp4</code>. You can copy them anywhere; they already contain the 3D.</p>
     </div>`;
 }
@@ -394,7 +396,7 @@ function render(force = false) {
   if (!S) return;
   if (!force && Date.now() < busyUntil) { clearTimeout(render.t); render.t = setTimeout(() => render(), busyUntil - Date.now() + 50); return; }
   renderNav();
-  const html = (RENDER[page] || pageHome)();
+  const html = moveBanner() + (RENDER[page] || pageHome)();
   if (html !== lastHtml || force) {
     const main = document.getElementById('page');
     const y = main.scrollTop;
@@ -413,6 +415,7 @@ function go(p) { page = p; try { localStorage.setItem('hl.page', p); } catch {} 
 
 // ------------------------------------------------------------------ add-files modal (phones and the Go)
 async function browse(p = '') {
+  moveClosed();
   const m = document.getElementById('modal');
   let r;
   try { r = await api('/api/browse?path=' + encodeURIComponent(p)); } catch (e) { toast(e.message); return; }
@@ -425,6 +428,173 @@ async function browse(p = '') {
   m.hidden = false;
 }
 
+// ------------------------------------------------------------------ move to another drive
+const mv = { open: false, step: 'intro', plan: null, dest: null, busy: '', err: '', html: '' };
+
+function bytesText(b) {
+  if (b >= 1e9) return gb(b);
+  if (b >= 1e6) return Math.round(b / 1e6) + ' MB';
+  return Math.max(1, Math.round(b / 1e3)) + ' KB';
+}
+function durText(s) {
+  if (s == null || !isFinite(s)) return '';
+  if (s < 90) return 'under 2 minutes';
+  if (s < 3600) return `about ${Math.round(s / 60)} minutes`;
+  const h = s / 3600;
+  return `about ${h < 10 ? h.toFixed(1) : Math.round(h)} hours`;
+}
+const movePct = (m) => (m.progress.total ? Math.min(100, Math.floor((m.progress.done / m.progress.total) * 100)) : 0);
+
+// A strip on every page while a move is going, or waiting for an answer.
+function moveBanner() {
+  const m = S.move;
+  if (!m || m.phase === 'done' || (mv.open && S.local)) return '';
+  const text = {
+    copying: `Moving your videos: copying, ${movePct(m)}%`, verifying: 'Moving your videos: checking the copies',
+    finishing: 'Moving your videos: switching over', applying: 'Moving your videos: switching over',
+    paused: 'The move is waiting for you', interrupted: 'A move was stopped half way. It can carry on.',
+    cancelled: 'The move was cancelled', switched: 'Your videos moved. One question about the old folders.',
+  }[m.phase] || '';
+  if (!text) return '';
+  const bad = m.phase === 'paused' || m.phase === 'interrupted';
+  return `<div class="card" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap${bad ? ';border-color:#5a4316' : ''}"><span class="grow">${esc(text)}</span>${S.local ? `<button class="ghost" data-act="moveOpen">${ico('folder')}Open</button>` : ''}</div>`;
+}
+
+function moveSources(list, bytesToo) {
+  return list.map((s) => `<div class="prow"><div style="min-width:0"><div class="name" title="${esc(s.from)}">${esc(s.from)}</div>
+    <div class="sub" style="white-space:normal">${s.kind === 'cache' ? '3D copies folder' : 'Watched folder'}${(s.inside || []).length ? ', with ' + s.inside.map((i) => (i.kind === 'cache' ? 'the 3D copies folder' : esc(i.path))).join(', ') + ' inside' : ''}${s.how === 'rename' ? ' · same drive, moves in a moment' : bytesToo && s.bytes != null ? ` · ${bytesText(s.bytes)}${s.files ? ', ' + s.files + ' files' : ''}` : ''}</div>
+    <div class="sub">goes to ${esc(s.to)}</div></div></div>`).join('');
+}
+
+function movePlanHtml() {
+  const p = mv.plan;
+  const head = `<div class="card-h"><h2>Move videos to another drive</h2><button class="mini" data-act="moveClose">${ico('x')}</button></div>`;
+  const left = (p.left || []).map((l) => `<div class="prow blocked"><div style="min-width:0"><div class="name" title="${esc(l.path)}">${esc(l.path)}</div><div class="sub" style="white-space:normal">Stays where it is. ${esc(l.why)}</div></div></div>`).join('');
+  if (!p.ok) {
+    return `${head}<p class="err" style="font-size:14px">${esc(p.problem)}${p.need ? ` It needs ${bytesText(p.need)}${p.free != null ? ` and has ${bytesText(p.free)}` : ''}.` : ''}</p>
+      ${p.dest ? `<p class="muted" style="overflow-wrap:anywhere">Place you picked: ${esc(p.dest)}</p>` : ''}
+      ${left ? `<div class="rows" style="margin-top:10px">${left}</div>` : ''}
+      <div class="btns"><button class="primary" data-act="moveChoose">${ico('folder')}Pick another place</button><button class="ghost" data-act="moveClose">Close</button></div>`;
+  }
+  const copyOnly = p.sources.some((s) => s.how === 'copy');
+  return `${head}
+    <p class="muted" style="margin:0 0 10px">These move to <b style="color:var(--fg)">${esc(p.dest)}</b>:</p>
+    <div class="rows">${moveSources(p.sources, true)}</div>
+    ${left ? `<div class="rows" style="margin-top:8px">${left}</div>` : ''}
+    <p style="margin:14px 0 4px">${copyOnly ? `<b>${bytesText(p.bytes)}</b> in ${p.files} files.` : ''}
+      Room left there: <b>${p.free != null ? bytesText(p.free) : 'unknown'}</b>.${p.etaSec ? ` Time: <b>${durText(p.etaSec)}</b>.` : ''}</p>
+    ${p.standalone ? `<p class="muted" style="margin:6px 0">${p.standalone} video${p.standalone === 1 ? ' was' : 's were'} added one by one, outside these folders. ${p.standalone === 1 ? 'It stays' : 'They stay'} where ${p.standalone === 1 ? 'it is' : 'they are'}.</p>` : ''}
+    ${(p.warnings || []).map((w) => `<p class="muted" style="margin:6px 0">${esc(w)}</p>`).join('')}
+    <p class="tip">Nothing moves until you press Start. ${copyOnly ? 'The videos keep playing while they are copied, and the old folders are not changed or deleted. At the end, 3D making stops for a moment while everything switches over. Then you decide what happens to the old folders.' : ''}</p>
+    <div class="btns"><button class="primary" data-act="moveStart">${ico('play')}Start moving</button><button class="ghost" data-act="moveChoose">Pick another place</button><button class="ghost" data-act="moveClose">Cancel</button></div>`;
+}
+
+function moveLiveHtml(m) {
+  const head = (t) => `<div class="card-h"><h2>${t}</h2><button class="mini" data-act="moveClose" title="Close this window. The move carries on.">${ico('x')}</button></div>`;
+  const p = m.progress, pct = movePct(m);
+  const L = S.local;
+  const bar = `<div class="pbar" style="height:7px"><i style="width:${pct}%"></i></div>`;
+  const dest = `<p class="muted" style="overflow-wrap:anywhere;margin:0 0 10px">To ${esc(m.dest)}</p>`;
+  switch (m.phase) {
+    case 'copying':
+      return `${head('Copying your videos')}${dest}${bar}
+        <p style="margin:8px 0 2px"><b>${pct}%</b> · ${bytesText(p.done)} of ${bytesText(p.total)}${p.speed ? ` · ${bytesText(p.speed)}/s` : ''}${p.eta ? ` · ${durText(p.eta)} left` : ''}</p>
+        <p class="muted" style="margin:0;overflow-wrap:anywhere">${p.current ? 'Now: ' + esc(p.current) : ''}</p>
+        <p class="tip">Your videos keep playing from the old folders. You can close this window; the copy carries on.</p>
+        ${L ? `<div class="btns"><button class="ghost" data-act="moveCancel">Cancel</button></div><p class="tip" style="margin-top:6px">Cancel leaves your old folders exactly as they are.</p>` : ''}`;
+    case 'verifying':
+      return `${head('Checking the copies')}${dest}${bar}
+        <p style="margin:8px 0 2px"><b>${pct}%</b> · ${bytesText(p.done)} of ${bytesText(p.total)} read back${p.speed ? ` · ${bytesText(p.speed)}/s` : ''}</p>
+        <p class="muted" style="margin:0;overflow-wrap:anywhere">${p.current ? esc(p.current) : ''}</p>
+        <p class="tip">Every copy is read back and compared with the original.</p>
+        ${L ? `<div class="btns"><button class="ghost" data-act="moveCancel">Cancel</button></div>` : ''}`;
+    case 'finishing':
+      return `${head('Almost done')}${dest}<p>Making 3D is paused for a moment while the last changes are copied.</p>${L ? `<div class="btns"><button class="ghost" data-act="moveCancel">Cancel</button></div>` : ''}`;
+    case 'applying':
+      return `${head('Switching over')}${dest}<p>Pointing HoloLoop at the new place. This takes a moment.</p>`;
+    case 'paused': {
+      const r = m.reason || {};
+      return `${head('The move is waiting')}${dest}
+        <p class="err" style="font-size:14px">${esc(r.text || 'Something needs your attention.')}</p>
+        ${(r.files || []).length ? `<div class="rows">${r.files.map((f) => `<div class="prow"><div class="sub" style="white-space:normal;overflow-wrap:anywhere">${esc(f)}</div></div>`).join('')}</div>` : ''}
+        <p class="tip">Your old folders were not changed.</p>
+        ${L ? `<div class="btns">${r.code === 'replan' ? '' : `<button class="primary" data-act="moveResume">Continue</button>`}<button class="ghost" data-act="moveCancel">Cancel the move</button></div>` : ''}`;
+    }
+    case 'interrupted':
+      return `${head('A move was stopped half way')}${dest}
+        <p>HoloLoop was closed (or the PC restarted) while it was moving your videos. Your old folders were not changed, and everything copied so far is kept.</p>
+        ${L ? `<div class="btns"><button class="primary" data-act="moveResume">Carry on</button><button class="ghost" data-act="moveForget">Forget this move</button></div>
+        <p class="tip" style="margin-top:6px">Forgetting leaves the part that was copied in the new place. You can delete it by hand.</p>` : ''}`;
+    case 'cancelled':
+      return `${head('The move was cancelled')}${dest}
+        <p>Nothing was changed. The part that was copied is still in the new place.</p>
+        ${L ? `<div class="btns"><button class="primary" data-act="moveResume">Carry on with it</button><button class="ghost" data-act="moveForget">Forget this move</button></div>` : ''}`;
+    case 'switched': {
+      const r = m.result || {};
+      return `${head('Your videos have moved')}
+        <p style="margin:0 0 8px">${r.items || 0} video${r.items === 1 ? '' : 's'} now play from the new place${r.cacheDir ? ', and the 3D copies are kept there too' : ''}. Nothing needs to be made again.</p>
+        <p style="margin:12px 0 6px"><b>What about the old folders?</b></p>
+        <div class="rows">${m.sources.filter((s) => s.how === 'copy').map((s) => `<div class="prow"><div style="min-width:0"><div class="name" title="${esc(s.from)}">${esc(s.from)}</div><div class="sub">${bytesText(s.bytes)}</div></div></div>`).join('')}</div>
+        <p class="tip">Keeping them is safe. The Recycle Bin only takes them if Windows can really keep them there; if not, they stay and you can delete them by hand.</p>
+        ${L ? `<div class="btns"><button class="primary" data-act="moveKeep">Keep the old folders</button><button class="ghost" data-act="moveTrash">Move old copy to Recycle Bin</button></div>` : ''}`;
+    }
+    case 'done': {
+      const c = m.cleanup;
+      const rows = c && c.rows ? c.rows.map((r) => `<div class="prow"><div style="min-width:0"><div class="name" title="${esc(r.path)}">${esc(r.path)}</div><div class="sub" style="white-space:normal">${esc(r.text)}</div></div></div>`).join('') : '';
+      return `${head('All done')}
+        <p>Your videos now play from <b style="overflow-wrap:anywhere">${esc(m.dest)}</b>.</p>
+        ${c && c.choice === 'kept' ? `<p class="muted">The old folders were kept where they were. You can delete them by hand whenever you like.</p>` : ''}
+        ${rows ? `<div class="rows">${rows}</div>` : ''}
+        ${m.sources.every((s) => s.how === 'rename') ? '<p class="muted">The folders were on the same drive, so they were moved, not copied.</p>' : ''}
+        <div class="btns"><button class="primary" data-act="moveForget">Close</button></div>`;
+    }
+  }
+  return '';
+}
+
+function moveHtml() {
+  if (S.move) return moveLiveHtml(S.move);
+  if (mv.busy) return `<div class="card-h"><h2>Move videos to another drive</h2></div><p>${esc(mv.busy)}</p>`;
+  if (mv.step === 'plan' && mv.plan) return movePlanHtml();
+  return `<div class="card-h"><h2>Move videos to another drive</h2><button class="mini" data-act="moveClose">${ico('x')}</button></div>
+    <p style="margin:0 0 8px">This moves your watched folders and the 3D copies folder to another drive, with everything inside them.</p>
+    <ul class="muted" style="margin:0 0 6px;padding-left:20px">
+      <li>You see what moves, how big it is and how long it takes, before anything starts.</li>
+      <li>Everything is copied first and checked. Your videos keep playing meanwhile.</li>
+      <li>Your old folders are not changed. At the end you choose whether they go to the Recycle Bin.</li>
+      <li>Videos you added one by one, from outside your folders, stay where they are.</li></ul>
+    ${mv.err ? `<p class="err">${esc(mv.err)}</p>` : ''}
+    <div class="btns"><button class="primary" data-act="moveChoose">${ico('folder')}Choose where to move them</button><button class="ghost" data-act="moveClose">Close</button></div>`;
+}
+
+function renderMove() {
+  if (!mv.open) return;
+  if (S && S.move) mv.busy = '';
+  const m = document.getElementById('modal');
+  const html = `<div class="card">${moveHtml()}</div>`;
+  if (html !== mv.html || m.hidden) { m.innerHTML = html; mv.html = html; }
+  m.hidden = false;
+}
+
+async function moveCall(path, body) {
+  try { await api(path, body || {}); mv.err = ''; } catch (e) { toast(e.message); mv.err = e.message; }
+  renderMove();
+}
+
+async function moveChoose() {
+  mv.err = ''; mv.busy = 'Pick the folder where the videos should go...'; renderMove();
+  try {
+    const r = await api('/api/move/pick', {});
+    if (r.canceled) { mv.busy = ''; return renderMove(); }
+    mv.dest = r.path; mv.busy = 'Looking at your folders and the new place. This takes a moment...'; renderMove();
+    mv.plan = await api('/api/move/plan', { dest: r.path });
+    mv.step = 'plan';
+  } catch (e) { mv.err = e.message; mv.step = 'intro'; }
+  mv.busy = ''; renderMove();
+}
+
+function moveClosed() { mv.open = false; mv.html = ''; mv.busy = ''; }
+
 // ------------------------------------------------------------------ events
 document.addEventListener('click', async (e) => {
   const pg = e.target.closest('[data-page]');
@@ -436,7 +606,7 @@ document.addEventListener('click', async (e) => {
   const sg = e.target.closest('[data-seg]');
   if (sg) { setCfg(sg.dataset.seg, JSON.parse(sg.dataset.v)); return; }
   const b = e.target.closest('[data-act]');
-  if (!b) { if (e.target.id === 'modal') e.target.hidden = true; return; }
+  if (!b) { if (e.target.id === 'modal') { moveClosed(); e.target.hidden = true; } return; }
   const a = b.dataset.act, id = b.dataset.id;
   switch (a) {
     case 'next': case 'prev': case 'pause': case 'resume': case 'testPattern': return cmd(a);
@@ -447,7 +617,19 @@ document.addEventListener('click', async (e) => {
       else browse('');
       return;
     case 'addThisFolder': await lib('addFolder', { path: b.dataset.path }); document.getElementById('modal').hidden = true; toast('Watching that folder'); return;
-    case 'closeModal': document.getElementById('modal').hidden = true; return;
+    case 'closeModal': moveClosed(); document.getElementById('modal').hidden = true; return;
+    case 'moveOpen': mv.open = true; mv.step = 'intro'; mv.plan = null; mv.err = ''; mv.html = ''; renderMove(); return;
+    case 'moveClose': { const done = S.move && S.move.phase === 'done'; moveClosed(); document.getElementById('modal').hidden = true; if (done) moveCall('/api/move/forget'); render(true); return; }
+    case 'moveChoose': return moveChoose();
+    case 'moveStart':
+      mv.busy = 'Starting...'; renderMove();
+      try { await api('/api/move/start', { dest: mv.dest }); mv.plan = null; mv.step = 'intro'; mv.err = ''; } catch (er) { mv.busy = ''; mv.step = 'intro'; mv.err = er.message; toast(er.message); }
+      renderMove(); return;
+    case 'moveCancel': return moveCall('/api/move/cancel');
+    case 'moveResume': return moveCall('/api/move/resume');
+    case 'moveForget': { await moveCall('/api/move/forget'); moveClosed(); document.getElementById('modal').hidden = true; render(true); return; }
+    case 'moveKeep': return moveCall('/api/move/keep');
+    case 'moveTrash': return moveCall('/api/move/trash');
     case 'rescan': await lib('rescan'); toast('Checked'); return;
     case 'removeFolder': return lib('removeFolder', { path: b.dataset.path });
     case 'retry': return lib('retry', { id });
@@ -465,6 +647,7 @@ document.addEventListener('click', async (e) => {
     case 'reloadCal': await api('/api/calibration', { action: 'reload' }); toast(S.calibration ? 'Calibration read' : 'Still no Go found'); return;
     case 'showLog': {
       const r = await api('/api/log');
+      moveClosed();
       const m = document.getElementById('modal');
       m.innerHTML = `<div class="card"><div class="card-h"><h2>Recent log</h2><button class="mini" data-act="closeModal">${ico('x')}</button></div><pre style="white-space:pre-wrap;font-size:11.5px;color:var(--mut);margin:0">${esc(r.lines.slice(-120).join('\n'))}</pre></div>`;
       m.hidden = false; return;
@@ -519,7 +702,7 @@ let es = null;
 function connect() {
   try { es?.close(); } catch {}
   es = new EventSource('/api/events');
-  es.onmessage = (m) => { S = JSON.parse(m.data); render(); };
+  es.onmessage = (m) => { S = JSON.parse(m.data); render(); renderMove(); };
   es.onerror = async () => {
     es.close();
     const r = await fetch('/api/state').catch(() => null);

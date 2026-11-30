@@ -13,6 +13,7 @@ const { pickSmallEncoder } = require('../convert/media');
 let worker = null, workerReady = false, current = null, idleTimer = null;
 const FRAMING_V = 5;           // bump when framing rules change, so videos get re-checked
 let allowed = () => true;            // set by main: sleep/when policy
+let held = false;                    // a move of the folders needs everything quiet
 const listeners = new Set();
 let lastStatus = { state: 'idle' };
 function emit(s) { lastStatus = s; for (const l of listeners) { try { l(s); } catch {} } }
@@ -112,7 +113,7 @@ function stopFrameWorker() {
 }
 
 function tickFrame() {
-  if (fcurrent) return;
+  if (fcurrent || held) return;
   const fr = needsFraming();
   if (!fr) {
     // close an idle worker after a minute; the regular ticks must not keep pushing that back
@@ -197,7 +198,7 @@ function cacheDir() {
 
 function tick() {
   const c = config.get().convert;
-  const may = c.enabled && !c.paused && allowed();
+  const may = c.enabled && !c.paused && allowed() && !held;
   if (current && !may) { cancel(); return; }
   if (may) tickFrame();                    // framing runs in its own lane, also while a video converts
   if (current || !may) { scheduleIdleStop(); return; }
@@ -234,6 +235,32 @@ function scheduleIdleStop() {
 
 function cancel() { if (current && worker) worker.postMessage({ type: 'cancel' }); }
 
+/** Stop all making of 3D (and the framing check) until hold(false). idle() says when it has stopped. */
+function hold(on) {
+  held = !!on;
+  if (!held) { tick(); return; }
+  cancel();
+  if (fcurrent) { stopFrameWorker(); fcurrent = null; }
+}
+
+function idle() {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const look = () => {
+      if (!current && !fcurrent) return resolve();
+      if (Date.now() - t0 > 90000) {                      // it will not stop by itself: put the job back in line and end it
+        const c = current; current = null;
+        if (c) requeue(library.find(c.id));
+        stopWorker(); stopFrameWorker(); fcurrent = null;
+        return resolve();
+      }
+      if (current && worker) worker.postMessage({ type: 'cancel' });
+      setTimeout(look, 300);
+    };
+    look();
+  });
+}
+
 function retry(id) { const it = library.find(id); library.patchItem(id, it && it.redo ? { redo: true, error: null } : { status: 'queued', error: null }); tick(); }
 
 function start(allowFn) {
@@ -245,4 +272,4 @@ function start(allowFn) {
   tick();
 }
 
-module.exports = { start, tick, cancel, retry, setQuality, setModel, onePass: () => !!onePass, status: () => lastStatus, onStatus: (f) => { listeners.add(f); return () => listeners.delete(f); } };
+module.exports = { start, tick, cancel, hold, idle, retry, setQuality, setModel, onePass: () => !!onePass, status: () => lastStatus, onStatus: (f) => { listeners.add(f); return () => listeners.delete(f); } };
