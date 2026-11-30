@@ -634,17 +634,21 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
                 if (pc.driveMissing()) throw PcLink.StorageError(if (!fileAccess()) needsAccessText
                     else "The flash drive isn't plugged in. Plug it back in, or pick This phone under Video storage.")
                 var done = 0
+                var noRoom: PcLink.StorageError? = null      // a video that does not fit must not hold back the ones after it
                 for (it in list.items) {
                     if (it.waitCopy && !pc.isReady(it)) { done++; continue }     // a smaller copy is on its way
                     if (!pc.localFile(it).exists() || pc.localFile(it).length() != it.size) {
-                        pc.download(it, { have, total ->
-                            syncText = "Getting ${it.name}: ${(have * 100 / total.coerceAtLeast(1))}% (${done + 1} of ${list.items.count { x -> !pc.localFile(x).exists() } + done})"
-                        }, { isDestroyed })
+                        try {
+                            pc.download(it, { have, total ->
+                                syncText = "Getting ${it.name}: ${(have * 100 / total.coerceAtLeast(1))}% (${done + 1} of ${list.items.count { x -> !pc.localFile(x).exists() } + done})"
+                            }, { isDestroyed })
+                        } catch (e: PcLink.StorageError) { if (noRoom == null) noRoom = e }
                     }
                     done++
                     val ready = list.items.filter { x -> pc.isReady(x) }
                     main.post { items = ready }
                 }
+                noRoom?.let { throw it }
                 pc.prune(list.items)
                 val ready = list.items.filter { pc.isReady(it) }
                 main.post { items = ready }
