@@ -304,8 +304,93 @@ function pageLook() {
       <h2 style="margin-top:14px">Smoothness</h2><div style="margin-top:8px">${seg('look.iterations', [[8, 'Light'], [14, 'Balanced'], [24, 'Best']])}</div>
       <div style="margin-top:12px">${sw('look.depthInvert', 'Flip depth', 'If faces look pushed in instead of popping out')}</div>
       <div class="btns">${S.go ? `<button class="ghost" data-act="testPattern">${ico('eye')}Show test pattern</button><button class="ghost" data-act="next">${ico('next')}Back to the videos</button>` : ''}</div>
-    </div>`;
+    </div>
+    ${depthCard()}`;
 }
+
+// ------------------------------------------------------------------ depth curve
+// Nine dots on a graph: the video's depth from far (left, black) to near (right, white) is
+// remapped before the hologram is drawn. Drag a dot up to bring those tones closer, down to push
+// them back. The maths is depthcurve.js, the same as on the phone.
+const DCM = window.HOLO_DEPTHCURVE;
+const DC_HELP = 'Left dots move far things, right dots move near things. Up brings them closer, down pushes them back.';
+const DC_BOX = { l: 22, t: 10, s: 356 };          // the graph's square inside the svg (viewBox 400 x 420)
+const DC_SNAP = 8;                                 // a dot this close to the straight line (per mille) snaps onto it
+const DCV = { local: null, at: 0, drag: null };    // dots changed here that the app has not echoed back yet
+const dcState = () => DCV.local || DCM.dcCleanLook(cfg('look.depthCurve'));
+const dcX = (t) => DC_BOX.l + t * DC_BOX.s;
+const dcY = (v) => DC_BOX.t + DC_BOX.s * (1 - v / 1000);
+const dcPct = (v) => (v % 10 ? (v / 10).toFixed(1) : String(v / 10)) + '%';
+
+function dcSvg(st, picked = -1) {
+  const q = [1, 2, 3].map((n) => `<path d="M${dcX(n / 4)} ${DC_BOX.t}V${DC_BOX.t + DC_BOX.s}M${DC_BOX.l} ${dcY(n * 250)}H${dcX(1)}"/>`).join('');
+  let d = '';
+  for (let i = 0; i <= 64; i++) d += (i ? 'L' : 'M') + dcX(i / 64).toFixed(1) + ' ' + dcY(DCM.dcAt(st.pts, i / 64) * 1000).toFixed(1);
+  const col = st.on ? '#fff' : '#78809f';
+  const dots = st.pts.map((v, i) => `<g data-dcdot="${i}" style="cursor:ns-resize"><title>${DCM.DC_NAMES[i]}: ${dcPct(v)}</title>
+    <circle cx="${dcX(i / 8)}" cy="${dcY(v)}" r="18" fill="transparent"/>
+    <circle cx="${dcX(i / 8)}" cy="${dcY(v)}" r="${i === picked ? 9 : 6.5}" fill="${col}" stroke="#0a0c16" stroke-width="2"/></g>`).join('');
+  const bot = DC_BOX.t + DC_BOX.s;
+  return `<defs><linearGradient id="dcgrad"><stop offset="0" stop-color="#08090e"/><stop offset="1" stop-color="#ebeef5"/></linearGradient></defs>
+    <rect x="${DC_BOX.l}" y="${DC_BOX.t}" width="${DC_BOX.s}" height="${DC_BOX.s}" rx="8" fill="#1a1e2c"/>
+    <g stroke="#33394d" stroke-width="1" fill="none">${q}<path d="M${DC_BOX.l} ${bot}L${dcX(1)} ${DC_BOX.t}"/></g>
+    <rect x="${DC_BOX.l}" y="${bot + 10}" width="${DC_BOX.s}" height="10" rx="4" fill="url(#dcgrad)"/>
+    <text x="${DC_BOX.l}" y="${bot + 38}" fill="#98a0b3" font-size="14">far</text>
+    <text x="${dcX(1)}" y="${bot + 38}" fill="#98a0b3" font-size="14" text-anchor="end">near</text>
+    <path d="${d}" fill="none" stroke="${col}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>${dots}
+    ${picked >= 0 ? `<text x="${DC_BOX.l + 10}" y="${DC_BOX.t + 22}" fill="#fff" font-size="15">${DCM.DC_NAMES[picked]}: ${dcPct(st.pts[picked])}</text>` : ''}`;
+}
+
+function depthCard() {
+  const st = dcState(), key = st.pts.join(',');
+  const presets = DCM.DC_PRESETS.map(([name, p], i) => `<button data-dcpreset="${i}" class="${p.join(',') === key ? 'on' : ''}">${esc(name)}</button>`).join('');
+  return `<div class="card"><div class="card-h"><h2>Depth curve</h2><button class="ghost" data-act="dcReset" title="Put the dots back on the straight line">${ico('retry')}Reset</button></div>
+    <p class="tip" style="margin:-6px 0 8px">${DC_HELP} Off keeps your dots.</p>
+    ${sw('look.depthCurve.on', 'Depth curve', 'Bends the depth of every 3D video before it is drawn')}
+    <div class="dcgrid"><svg id="dcsvg" viewBox="0 0 400 420" aria-label="Depth curve">${dcSvg(st)}</svg>
+      <div><p class="muted" style="margin:0 0 6px">Ready-made curves</p><div class="seg dcpresets">${presets}</div></div></div></div>`;
+}
+
+// The new dots (and whether the curve is on) go to the app at most every 200 ms.
+function dcSave() {
+  if (dcSave.t) { dcSave.again = true; return; }
+  const st = DCV.local;
+  if (st) api('/api/config', { patch: { look: { depthCurve: { on: st.on, pts: st.pts } } } }).catch((e) => toast(e.message));
+  dcSave.t = setTimeout(() => { dcSave.t = null; if (dcSave.again) { dcSave.again = false; dcSave(); } }, 200);
+}
+function dcSet(pts, picked = -1, on = true) {
+  DCV.local = { on, pts }; DCV.at = Date.now();
+  const svg = document.getElementById('dcsvg');
+  if (svg) svg.innerHTML = dcSvg(DCV.local, picked);
+  dcSave();
+}
+// Drop the local dots once the app has them (or after a while, if something else won).
+function dcSettle() {
+  if (!DCV.local || DCV.drag) return;
+  const now = DCM.dcCleanLook(cfg('look.depthCurve'));
+  if ((now.on === DCV.local.on && now.pts.join() === DCV.local.pts.join()) || Date.now() - DCV.at > 5000) DCV.local = null;
+}
+document.addEventListener('pointerdown', (e) => {
+  const g = e.target.closest?.('[data-dcdot]');
+  if (!g) return;
+  const svg = g.closest('svg'), i = Number(g.dataset.dcdot), pts = dcState().pts;
+  DCV.drag = { i, y0: e.clientY, v0: pts[i], start: pts.slice(), svg, k: 420 / svg.getBoundingClientRect().height };
+  try { svg.setPointerCapture(e.pointerId); } catch {}
+  busyUntil = Date.now() + 60000;
+  e.preventDefault();
+});
+document.addEventListener('pointermove', (e) => {
+  const d = DCV.drag;
+  if (!d) return;
+  // the dot moves with the pointer instead of jumping to it
+  let v = Math.round(d.v0 + (d.y0 - e.clientY) * d.k / DC_BOX.s * 1000);
+  const flat = DCM.DC_IDENTITY[d.i];
+  if (Math.abs(v - flat) <= DC_SNAP) v = flat;
+  dcSet(DCM.dcWithPoint(d.start, d.i, v), d.i);
+});
+const dcEnd = () => { if (!DCV.drag) return; const svg = DCV.drag.svg; DCV.drag = null; busyUntil = Date.now() + 400; if (svg.isConnected && DCV.local) svg.innerHTML = dcSvg(DCV.local); };
+document.addEventListener('pointerup', dcEnd);
+document.addEventListener('pointercancel', dcEnd);
 
 // How much room the phone needs at a phone-copy bitrate (Mbit/s). Videos already lighter
 // than that are sent as they are, like the app does.
@@ -317,6 +402,7 @@ function phoneEstimate(mbps) {
   }
   return { now, after, n };
 }
+
 const gb = (b) => (b / 1e9).toFixed(b < 10e9 ? 1 : 0) + ' GB';
 function estText(mbps) {
   const e = phoneEstimate(mbps);
@@ -605,6 +691,8 @@ document.addEventListener('click', async (e) => {
   if (af) { await lib('add', { paths: [af.dataset.addfile] }); toast('Added'); af.remove(); return; }
   const sg = e.target.closest('[data-seg]');
   if (sg) { setCfg(sg.dataset.seg, JSON.parse(sg.dataset.v)); return; }
+  const dp = e.target.closest('[data-dcpreset]');
+  if (dp) { dcSet(DCM.DC_PRESETS[Number(dp.dataset.dcpreset)][1].slice()); render(true); return; }
   const b = e.target.closest('[data-act]');
   if (!b) { if (e.target.id === 'modal') { moveClosed(); e.target.hidden = true; } return; }
   const a = b.dataset.act, id = b.dataset.id;
@@ -641,6 +729,7 @@ document.addEventListener('click', async (e) => {
       if (!del && it?.kind !== 'video2d') return;
       return lib('remove', { id, deleteCache: del });
     }
+    case 'dcReset': dcSet(DCM.DC_IDENTITY.slice(), -1, dcState().on); render(true); return;
     case 'togglePause': return setCfg('convert.paused', !S.config.convert.paused);
     case 'shuffle': return setCfg('playlist.order', S.config.playlist.order === 'shuffle' ? 'inOrder' : 'shuffle');
     case 'pickCache': return api('/api/pickCacheDir', {}).catch((er) => toast(er.message));
@@ -657,6 +746,7 @@ document.addEventListener('click', async (e) => {
 
 document.addEventListener('change', (e) => {
   const t = e.target;
+  if (t.dataset.cfg === 'look.depthCurve.on' && DCV.local) DCV.local.on = t.checked;
   if (t.dataset.cfg) setCfg(t.dataset.cfg, t.checked);
   if (t.dataset.range) { setCfg(t.dataset.range, Number(t.value)); busyUntil = Date.now() + 600; }
   if ('startup' in t.dataset) api('/api/config', { patch: { startup: { withWindows: t.checked } } }).catch((er) => toast(er.message));
@@ -702,7 +792,7 @@ let es = null;
 function connect() {
   try { es?.close(); } catch {}
   es = new EventSource('/api/events');
-  es.onmessage = (m) => { S = JSON.parse(m.data); render(); renderMove(); };
+  es.onmessage = (m) => { S = JSON.parse(m.data); dcSettle(); render(); renderMove(); };
   es.onerror = async () => {
     es.close();
     const r = await fetch('/api/state').catch(() => null);

@@ -343,5 +343,35 @@ void main() {
 }
 `;
 
-if (typeof module !== 'undefined') module.exports = { VERT, FRAG, STEADY };
-else window.HOLO_SHADERS = { VERT, FRAG, STEADY };
+const CURVE = `#version 300 es
+// Depth curve: the depth half goes through a lookup (the nine dots of the settings, worked out on
+// the CPU into 1024 entries), the colour half is passed through. The depth is flipped first when
+// white is far, so the curve always means "black = far, white = near", and flipped back after.
+// Kept in step: the phone's depth_curve.frag.
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D src;     // colour + depth (depth in r), v=0 is the bottom
+uniform sampler2D lut;     // 1024 x 1, the curve at i / 1023
+uniform int depthLoc;      // 0 top, 1 bottom, 2 right, 3 left
+uniform int inverted;      // 1 = white is far
+uniform vec2 texel;        // 1 / frame size in pixels
+out vec4 color;
+
+void main() {
+  vec2 uv = gl_FragCoord.xy * texel;
+  vec4 now = texture(src, uv);
+  vec2 off = depthLoc == 0 ? vec2(0.0, -0.5) : depthLoc == 1 ? vec2(0.0, 0.5) : depthLoc == 2 ? vec2(-0.5, 0.0) : vec2(0.5, 0.0);
+  vec2 c = uv + off;       // the colour pixel that goes with this depth pixel
+  bool inDepth = all(greaterThanEqual(c, vec2(0.0))) && all(lessThanEqual(c, vec2(1.0)));
+  if (!inDepth) { color = now; return; }                       // colour half: passed through
+  float x = clamp(inverted == 1 ? 1.0 - now.r : now.r, 0.0, 1.0);
+  float p = x * 1023.0;
+  int i = int(floor(p));
+  float v = mix(texelFetch(lut, ivec2(i, 0), 0).r, texelFetch(lut, ivec2(min(i + 1, 1023), 0), 0).r, p - float(i));
+  float o = inverted == 1 ? 1.0 - v : v;
+  color = vec4(vec3(o), 1.0);
+}
+`;
+
+if (typeof module !== 'undefined') module.exports = { VERT, FRAG, STEADY, CURVE };
+else window.HOLO_SHADERS = { VERT, FRAG, STEADY, CURVE };

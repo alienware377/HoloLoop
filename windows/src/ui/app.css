@@ -133,6 +133,12 @@ input[type=text], input[type=time], input[type=number], input:not([type]), selec
 .seg button { border: 0; background: transparent; color: var(--mut); padding: 7px 13px; border-radius: 8px; cursor: pointer; }
 .seg button.on { background: #24304a; color: #fff; font-weight: 600; }
 
+.dcgrid { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 8px 28px; align-items: start; margin-top: 8px; }
+#dcsvg { width: 100%; height: auto; touch-action: none; user-select: none; }
+.dcpresets { display: flex; flex-direction: column; align-items: stretch; }
+.dcpresets button { text-align: left; }
+@media (max-width: 760px) { .dcgrid { grid-template-columns: 1fr; } }
+
 .radios { display: flex; flex-direction: column; gap: 8px; }
 .radios label {
   display: grid; grid-template-columns: 20px 1fr; gap: 2px 10px; align-items: start;

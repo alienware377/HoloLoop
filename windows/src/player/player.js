@@ -5,6 +5,7 @@
 
 const api = window.holo;             // from preload
 const SH = window.HOLO_SHADERS;      // shaders.js already declares VERT/FRAG globally
+const DC = window.HOLO_DEPTHCURVE;   // ui/depthcurve.js: the depth curve's maths
 
 const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
@@ -100,6 +101,77 @@ function steady(w, h) {
   stabI = 1 - stabI; drawTex = dst; stabFresh = false;
 }
 
+// ------------------------------------------------------------------ depth curve
+// One small pass after the steady edges: the depth half goes through the curve's lookup into a copy
+// the 3D shader reads instead. It runs when the picture or the curve changed; with the curve off or
+// flat it does not exist. 16-bit floats when the graphics card can draw into them, else 8 bits.
+const curveProg = gl.createProgram();
+gl.attachShader(curveProg, compile(gl.VERTEX_SHADER, SH.VERT));
+gl.attachShader(curveProg, compile(gl.FRAGMENT_SHADER, SH.CURVE));
+gl.bindAttribLocation(curveProg, posLoc, 'position');
+gl.linkProgram(curveProg);
+if (!gl.getProgramParameter(curveProg, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(curveProg));
+const CU = {};
+for (const n of ['src', 'lut', 'depthLoc', 'inverted', 'texel']) CU[n] = gl.getUniformLocation(curveProg, n);
+gl.getExtension('EXT_color_buffer_float'); gl.getExtension('EXT_color_buffer_half_float');
+const curveTex = makeTex(3);
+const curveFbo = gl.createFramebuffer();
+const lutTex = (() => {
+  const t = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE4);
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);   // the shader mixes two entries itself
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+})();
+let curveW = 0, curveH = 0, curveWide = null, curveDirty = true, curveLutKey = '', curveReady = false;
+const curveOn = () => item?.kind === 'rgbd' && !!DC && DC.dcActive(look.depthCurve?.on, look.depthCurve?.pts);
+const baseTex = () => (steadyOn() ? drawTex : contentTex);
+const depthFlipped = () => (look.depthInvert ? 1 : 0) ^ (item?.depthInvert ? 1 : 0);
+
+function curveTarget(w, h) {
+  if (curveW === w && curveH === h) return;
+  gl.bindTexture(gl.TEXTURE_2D, curveTex);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, curveFbo);
+  if (curveWide !== false) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curveTex, 0);
+    curveWide = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  }
+  if (!curveWide) {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curveTex, 0);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  curveW = w; curveH = h;
+}
+
+function curvePass(w, h) {
+  const key = look.depthCurve.pts.join(',');
+  if (key !== curveLutKey) {
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, lutTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, DC.DC_LUT, 1, 0, gl.RED, gl.FLOAT, DC.dcLut(look.depthCurve.pts));
+    curveLutKey = key;
+  }
+  curveTarget(w, h);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, curveFbo);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(curveProg);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, baseTex());
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, lutTex);
+  gl.uniform1i(CU.src, 0); gl.uniform1i(CU.lut, 4);
+  gl.uniform1i(CU.depthLoc, item.depthLoc ?? 2);
+  gl.uniform1i(CU.inverted, depthFlipped());
+  gl.uniform2f(CU.texel, 1 / w, 1 / h);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.useProgram(prog);
+  curveDirty = false; curveReady = true;
+}
+
 // ------------------------------------------------------------------ state
 let calib = null;          // derived uniforms from main
 let item = null;           // { url, kind: 'quilt'|'rgbd'|'flat'|'image', cols, rows, aspect, depthLoc, ... }
@@ -166,7 +238,7 @@ function upload(src, w, h) {
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);   // v=0 is the bottom row, like desktop GL
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  contentW = w; contentH = h; haveFrame = true;
+  contentW = w; contentH = h; haveFrame = true; curveDirty = true;
 }
 
 // --------------------------------------------------------------- draw loop
@@ -183,6 +255,7 @@ function frame(now) {
     upload(v, v.videoWidth, v.videoHeight);
     steady(v.videoWidth, v.videoHeight);
   }
+  if (curveOn() && haveFrame && curveDirty) curvePass(contentW, contentH);
 
   gl.viewport(0, 0, canvas.width, canvas.height);
   if (calib) {
@@ -207,7 +280,7 @@ function frame(now) {
   gl.uniform2f(U.tile, item?.cols || 1, item?.rows || 1);
   gl.uniform2f(U.viewPortion, item?.viewPortionX || 1, item?.viewPortionY || 1);
   gl.uniform1i(U.depthLoc, item?.depthLoc ?? 2);
-  gl.uniform1i(U.depthInvert, (look.depthInvert ? 1 : 0) ^ (item?.depthInvert ? 1 : 0));
+  gl.uniform1i(U.depthInvert, depthFlipped());
   gl.uniform1f(U.depthiness, look.depthiness * (item?.depthScale ?? 1));
   gl.uniform1f(U.focus, item?.focus ?? look.focus);
   gl.uniform1i(U.iterations, look.iterations);
@@ -228,7 +301,7 @@ function frame(now) {
   gl.uniform1i(U.uiOn, ui.on ? 1 : 0);
   gl.uniform1f(U.uiOpacity, ui.opacity);
 
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, steadyOn() ? drawTex : contentTex);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curveOn() && curveReady ? curveTex : baseTex());
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, uiTex);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   if (debug.grab && debug.grab <= performance.now()) {   // dev: hand the exact frame to main
@@ -273,7 +346,7 @@ function stopVideo(v) {
 }
 
 async function startItem(next) {
-  item = next; haveFrame = false; newFrame = false; drawTex = contentTex; stabFresh = true;
+  item = next; haveFrame = false; newFrame = false; drawTex = contentTex; stabFresh = true; curveDirty = true; curveReady = false;
   if (next.look) look = Object.assign({}, look, next.look);
   if (next.still) {
     stopVideo(video());
@@ -300,7 +373,7 @@ async function startItem(next) {
 }
 
 api.on('player:calibration', (c) => { calib = c; });
-api.on('player:look', (l) => { look = Object.assign({}, look, l); if (!steadyOn()) stabFresh = true; });
+api.on('player:look', (l) => { look = Object.assign({}, look, l); if (!steadyOn()) stabFresh = true; curveDirty = true; });
 api.on('player:debug', (d) => {
   debug = Object.assign({}, debug, d); if (d.size) resize(); if (d.grab) debug.grab = performance.now();
   if (d.stepTo != null) { try { video().currentTime = d.stepTo; } catch {} }   // dev: next frame, keeps the steady-edges history
