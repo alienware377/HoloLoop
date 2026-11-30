@@ -256,6 +256,24 @@ app.whenReady().then(async () => {
 app.on('second-instance', () => hub.openControl?.());
 app.on('window-all-closed', (e) => { /* keep running in the tray */ });
 
+// ------------------------------------------------------------------ exit trail
+// The app has gone away silently a few times with nothing in the log. Keep a
+// last-alive stamp and log every way the process or its helpers can end.
+const ALIVE = path.join(P.logs, 'last-alive.txt');
+function stampAlive(state) { try { fs.writeFileSync(ALIVE, `${new Date().toISOString()} ${state} pid ${process.pid}`); } catch {} }
+try {
+  const prev = fs.readFileSync(ALIVE, 'utf8').trim();
+  log.info(/ (quit|exit) /.test(prev) ? `previous run ended cleanly: ${prev}` : `previous run ended without quitting, last seen alive ${prev}`);
+} catch {}
+stampAlive('running');
+setInterval(() => stampAlive('running'), 60000).unref();
+app.on('before-quit', () => { log.info(`quitting${hub.quitting ? '' : ' (not from the tray menu)'}`); stampAlive('quit'); });
+app.on('child-process-gone', (_e, d) => log.error(`child process gone: ${d.type} ${d.name || ''} ${d.reason} exit ${d.exitCode}`));
+app.on('render-process-gone', (_e, wc, d) => { if (!playerWin || wc !== playerWin.webContents) log.error(`renderer gone: ${d.reason} exit ${d.exitCode}`); });
+process.on('uncaughtException', (e) => log.error('uncaught: ' + (e && e.stack || e)));
+process.on('unhandledRejection', (e) => log.error('unhandled rejection: ' + (e && e.stack || e)));
+process.on('exit', (code) => { log.info(`process exit ${code}`); stampAlive(`exit ${code}`); });
+
 // shared API for server/ui
 Object.assign(hub, {
   config, library, playback, schedule, converter, phonecopy, power, calibration, display, log,
