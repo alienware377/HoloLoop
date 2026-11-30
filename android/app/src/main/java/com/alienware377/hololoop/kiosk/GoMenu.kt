@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -12,6 +13,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.View
 import com.alienware377.hololoop.fx.FxDefs
+import com.alienware377.hololoop.fx.FxMath
 import com.alienware377.hololoop.fx.FxState
 import com.alienware377.hololoop.model.Look
 
@@ -59,6 +61,8 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         /** A value you change with back and next once it is picked. */
         open val adjust: Adjust? = null
         open val help: String? = null
+        /** A colour to show as a dot before the label. */
+        open fun dot(): Int? = null
         open fun pick() {}
     }
 
@@ -67,31 +71,58 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         override fun pick() = act()
     }
 
-    private inner class PageRow(override val label: String, val v: () -> String?, override val help: String?, val page: () -> Page) : Row() {
+    private inner class PageRow(override val label: String, val v: () -> String?, override val help: String?,
+                                val color: Int? = null, val page: () -> Page) : Row() {
+        private var liveColor: (() -> Int)? = null
+        /** The dot follows a setting (a hue) instead of a fixed colour. */
+        fun withDot(c: () -> Int) = apply { liveColor = c }
         override val opens = true
         override fun value() = v()
+        override fun dot() = liveColor?.invoke() ?: color
         override fun pick() { stack += Spot(page()); editing = false }
     }
 
     /**
-     * A number or a list of choices: [get] and [set] it, [text] shows it. [step] 0 picks one from the range.
+     * A number or a list of choices: [get] and [set] it, [text] shows it. [step] 0 picks one from
+     * the range; [wrap] goes round from the end back to the start (an angle).
      * A number is changed with back and next once picked; a choice goes to its next option each time it is picked.
      */
-    private class Adjust(val min: Int, val max: Int, val isChoice: Boolean, val get: () -> Int, val set: (Int) -> Unit, val text: (Int) -> String, val step: Int = 0)
+    private class Adjust(val min: Int, val max: Int, val isChoice: Boolean, val get: () -> Int, val set: (Int) -> Unit, val text: (Int) -> String,
+                         val step: Int = 0, val wrap: Boolean = false)
 
-    private inner class ValueRow(override val label: String, override val help: String?, override val adjust: Adjust) : Row() {
+    private inner class ValueRow(override val label: String, override val help: String?, override val adjust: Adjust,
+                                 val color: () -> Int? = { null }) : Row() {
         override fun value() = adjust.text(adjust.get())
+        override fun dot() = color()
         override fun pick() { if (adjust.isChoice) cycle(adjust) else editing = !editing }
     }
 
-    private fun fieldRow(f: FxDefs.Field, label: String, help: String?) = ValueRow(label, help,
-        Adjust(f.min, f.max, f.isChoice, { host.fx[f.id] }, { host.setFx(host.fx.with(f.id, it)) }, f::text))
+    private fun fieldRow(f: FxDefs.Field, label: String, help: String?, color: Int? = f.dot) = ValueRow(label, f.help ?: help,
+        Adjust(f.min, f.max, f.isChoice, { host.fx[f.id] }, { host.setFx(withValue(f, it)) }, f::text, step = f.step, wrap = f.hue),
+        if (f.hue) { { FxMath.hueColor(host.fx[f.id].toFloat()) } } else { { color } })
+
+    /** [f] set to [v]; a colour picked while its strength is 0 would show nothing, so it gets a little (as on the phone). */
+    private fun withValue(f: FxDefs.Field, v: Int): FxState {
+        var s = host.fx.with(f.id, v)
+        if (f.hue) {
+            val satId = f.id.removeSuffix("_hue") + "_sat"
+            if (FxDefs.field(satId) != null && s[satId] == 0) s = s.with(satId, 25)
+        }
+        return s
+    }
 
     private fun choiceRow(label: String, help: String?, names: List<String>, get: () -> Int, set: (Int) -> Unit) =
         ValueRow(label, help, Adjust(0, names.size - 1, true, { get().coerceIn(0, names.size - 1) }, set, { names[it] }))
 
-    private class Page(val title: String, val rows: () -> List<Row>)
-    private class Spot(val page: Page, var index: Int = 0, var top: Int = 0)
+    /**
+     * A small tone-curve picture under a page's rows: the curves [channels] (indexes into
+     * [FxDefs.CURVE_KEYS]); with one channel, the row at [firstPoint] + n is point n.
+     */
+    private class Graph(val channels: List<Int>, val firstPoint: Int = -1)
+
+    private class Page(val title: String, val graph: Graph? = null, val rows: () -> List<Row>)
+    /** [helpRoom] is the tallest help on a page with a graph, so the graph keeps its size from row to row. */
+    private class Spot(val page: Page, var index: Int = 0, var top: Int = 0, var helpRoom: Float = -1f, var helpRoomW: Int = 0)
 
     private val stack = ArrayList<Spot>()
     private var editing = false
@@ -169,7 +200,16 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         listOf<Row>(ActionRow("Filters", { if (host.fx.on) "On" else "Off" }) { host.setFx(host.fx.withOn(!host.fx.on)) },
             PageRow("Ready-made looks", { null }, "Pick a look to start from. It replaces what is set now.") { looksPage() }) +
             FxDefs.Group.values().map { g ->
-                PageRow(g.title, { FxDefs.FILTERS.count { it.group == g && host.fx[it.key] != 0 }.let { if (it == 0) null else "$it on" } }, null) { groupPage(g) }
+                val inGroup = FxDefs.FILTERS.filter { it.group == g }
+                PageRow(g.title, { inGroup.count { it.isSet(host.fx) }.let { if (it == 0) null else if (inGroup.size == 1) "On" else "$it on" } }, null) {
+                    when (g) {
+                        FxDefs.Group.HSL -> mixerPage()
+                        FxDefs.Group.CURVES -> curvesPage()
+                        FxDefs.Group.CALIBRATION -> calibPage()
+                        FxDefs.Group.TONING -> tonePage()
+                        else -> groupPage(g)
+                    }
+                }
             } + endRows()
     }
 
@@ -177,8 +217,16 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         FxDefs.PRESETS.map { p -> ActionRow(p.name) { host.setFx(host.fx.withPreset(p)); back() } } + endRows()
     }
 
+    private fun resetRow(label: String, filters: List<FxDefs.Filter>) =
+        ActionRow(label) { host.setFx(filters.fold(host.fx) { s, f -> s.reset(f) }) }
+
     private fun groupPage(g: FxDefs.Group) = Page(g.title) {
-        FxDefs.FILTERS.filter { it.group == g }.map { f ->
+        val inGroup = FxDefs.FILTERS.filter { it.group == g }
+        // a group that is one filter with several settings (calibration, toning) shows them straight away
+        val only = inGroup.singleOrNull()?.takeIf { it.amountless }
+        if (only != null) only.fields.map { fl -> fieldRow(fl, fl.label, only.help) } +
+            resetRow("Reset ${g.title.lowercase()}", inGroup) + endRows()
+        else inGroup.map { f ->
             if (f.fields.size == 1) fieldRow(f.amount, f.name, f.help)
             else PageRow(f.name, { f.amount.text(host.fx[f.key]).takeIf { host.fx[f.key] != 0 } }, f.help) { filterPage(f) }
         } + endRows()
@@ -186,6 +234,69 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
 
     private fun filterPage(f: FxDefs.Filter) = Page(f.name) {
         f.fields.map { fl -> fieldRow(fl, if (fl === f.amount) "Amount" else fl.label, f.help) } + endRows()
+    }
+
+    /** The colour mixer: one row per colour band, each opening its hue, saturation and luminance. */
+    private fun mixerPage() = Page(FxDefs.Group.HSL.title) {
+        val bands = FxDefs.FILTERS.filter { it.group == FxDefs.Group.HSL }
+        bands.map { f ->
+            PageRow(f.name, { bandSummary(f) }, f.help, f.dot) {
+                Page(f.name) { f.fields.map { fl -> fieldRow(fl, fl.label, f.help, f.dot) } + resetRow("Reset ${f.name.lowercase()}", listOf(f)) + endRows() }
+            }
+        } + resetRow("Reset all colours", bands) + endRows()
+    }
+
+    /** Kept short: the band's name is what you find your way by on this page. */
+    private fun bandSummary(f: FxDefs.Filter): String? = if (f.isSet(host.fx)) "Changed" else null
+
+    private fun field(id: String) = FxDefs.field(id)!!
+
+    /** Calibration: the balance, then a page per primary with its hue and saturation. */
+    private fun calibPage() = Page(FxDefs.Group.CALIBRATION.title) {
+        val f = FxDefs.FILTERS.first { it.group == FxDefs.Group.CALIBRATION }
+        val bal = field("calib_balance")
+        listOf<Row>(fieldRow(bal, bal.label, null)) +
+            listOf("red" to "Red", "green" to "Green", "blue" to "Blue").map { (id, name) ->
+                val hue = field("calib_${id}_hue"); val sat = field("calib_${id}_sat")
+                PageRow(name, { if (host.fx[hue.id] != 0 || host.fx[sat.id] != 0) "Changed" else null },
+                    "Leans the $id primary towards its neighbours and makes it stronger or weaker.", hue.dot) {
+                    Page("$name primary") { listOf<Row>(fieldRow(hue, "Hue", null), fieldRow(sat, "Saturation", null)) + endRows() }
+                }
+            } + resetRow("Reset calibration", listOf(f)) + endRows()
+    }
+
+    /** Toning: a page each for the shadow and the highlight colour, then the balance between them. */
+    private fun tonePage() = Page(FxDefs.Group.TONING.title) {
+        val f = FxDefs.FILTERS.first { it.group == FxDefs.Group.TONING }
+        val bal = field("tone_balance")
+        listOf("sh" to "Shadows", "hi" to "Highlights").map { (id, name) ->
+            val hue = field("tone_${id}_hue"); val sat = field("tone_${id}_sat")
+            PageRow(name, { host.fx[sat.id].takeIf { it > 0 }?.let { "${hue.text(host.fx[hue.id])} $it" } },
+                "The colour of the ${name.lowercase()} and how strong it is.", null) {
+                Page(name) { listOf<Row>(fieldRow(hue, "Hue", null), fieldRow(sat, "Saturation", null)) + endRows() }
+            }.withDot { FxMath.hueColor(host.fx[hue.id].toFloat()) }
+        } + fieldRow(bal, bal.label, null) + resetRow("Reset toning", listOf(f)) + endRows()
+    }
+
+    private val curveFilters get() = FxDefs.FILTERS.filter { it.group == FxDefs.Group.CURVES }
+
+    private fun curvesPage() = Page(FxDefs.Group.CURVES.title, Graph(listOf(0, 1, 2, 3))) {
+        val names = FxDefs.CURVE_PRESETS.map { it.name }
+        listOf<Row>(ValueRow("Look", "A ready-made set of curves. It replaces all four curves.",
+            Adjust(0, names.size - 1, true, { FxDefs.curvePresetOf(host.fx).coerceAtLeast(0) },
+                { host.setFx(host.fx.withAll(FxDefs.CURVE_PRESETS[it].values)) },
+                { v -> if (FxDefs.curvePresetOf(host.fx) < 0) "Custom" else names[v] }))) +
+            curveFilters.mapIndexed { c, f ->
+                PageRow(f.name, { if (f.isSet(host.fx)) "Changed" else null }, if (c == 0) "Changes all colours together." else "Changes only the ${f.name.lowercase()} channel.",
+                    CURVE_COLORS[c]) { curvePage(c) }
+            } + endRows()
+    }
+
+    private fun curvePage(c: Int) = Page(curveFilters[c].name + " curve", Graph(listOf(c), 0)) {
+        val f = curveFilters[c]
+        f.fields.mapIndexed { i, fl ->
+            fieldRow(fl, fl.label, "How bright the ${POINT_WORDS[i]} come out (the tones at ${FxDefs.CURVE_IN[i]}%).", CURVE_COLORS[c])
+        } + resetRow("Reset this curve", listOf(f)) + endRows()
     }
 
     // ------------------------------------------------------------------ buttons
@@ -216,7 +327,8 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
                 repeat > 12 -> 10
                 else -> 5
             }
-            val next = (cur + dir * step).coerceIn(f.min, f.max)
+            val n = f.max - f.min + 1
+            val next = if (f.wrap) f.min + ((cur - f.min + dir * step) % n + n) % n else (cur + dir * step).coerceIn(f.min, f.max)
             if (next != cur) f.set(next)
             invalidate(); return
         }
@@ -263,6 +375,10 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
     /** Help text has its own paint: its layout is drawn after the rows, which resize [dim]. */
     private val helpPaint = TextPaint(dim)
     private val r = RectF()
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.WHITE }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val curvePath = Path()
 
     override fun onDraw(c: Canvas) {
         val s = stack.lastOrNull() ?: return
@@ -282,14 +398,26 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         val shown = rows.size.coerceAtMost(visible)
 
         val cur = rows.getOrNull(s.index)
-        val helpText = if (editing) "Back and next change it. Press play when done." else cur?.help
+        val helpText = if (editing) EDIT_HELP else cur?.help
         helpPaint.textSize = small
         val textW = (w - pad * 4).toInt().coerceAtLeast(1)
         val helpLayout = helpText?.let { StaticLayout.Builder.obtain(it, 0, it.length, helpPaint, textW).setAlignment(Layout.Alignment.ALIGN_NORMAL).setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build() }
         val titleH = big * 1.8f
         val hintH = small * 1.7f
         val helpH = (helpLayout?.height?.toFloat() ?: 0f) + (if (helpLayout != null) pad * 0.6f else 0f)
-        val panelH = pad + titleH + shown * rowH + pad * 0.5f + helpH + hintH + pad
+        // with a graph, room for the page's tallest help, so the graph does not grow and shrink as you move
+        if (s.page.graph != null && (s.helpRoom < 0f || s.helpRoomW != textW)) {
+            val texts = rows.mapNotNull { it.help } + EDIT_HELP
+            s.helpRoom = texts.maxOf { t ->
+                StaticLayout.Builder.obtain(t, 0, t.length, helpPaint, textW).setMaxLines(4).build().height.toFloat()
+            } + pad * 0.6f
+            s.helpRoomW = textW
+        }
+        val helpRoom = if (s.page.graph != null) maxOf(helpH, s.helpRoom) else helpH
+        val baseH = pad + titleH + shown * rowH + pad * 0.5f + helpRoom + hintH + pad
+        // the curve picture takes what room is left, up to a fair size; too small and it is left out
+        val graphSide = s.page.graph?.let { minOf(w - pad * 4, unit * 0.62f, h - baseH - pad * 3) }?.takeIf { it >= unit * 0.25f } ?: 0f
+        val panelH = baseH + if (graphSide > 0f) graphSide + pad * 0.6f else 0f
         val left = pad
         val right = w - pad
         val topY = ((h - panelH) / 2f).coerceAtLeast(pad)
@@ -319,8 +447,17 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             var valueText = if (editingThis) "<  ${v ?: ""}  >" else if (row.opens) listOfNotNull(v, ">").joinToString("  ") else v
             dim.textSize = big
             val vw = valueText?.let { (if (sel) text else dim).measureText(it) } ?: 0f
-            val label = TextUtils.ellipsize(row.label, text, right - left - pad * 3 - vw, TextUtils.TruncateAt.END).toString()
-            c.drawText(label, left + pad, base, text)
+            var lx = left + pad
+            row.dot()?.let { col ->
+                val rad = big * 0.3f
+                dotPaint.color = col
+                c.drawCircle(lx + rad, base - big * 0.34f, rad, dotPaint)
+                ring.strokeWidth = rad * 0.22f
+                c.drawCircle(lx + rad, base - big * 0.34f, rad, ring)
+                lx += rad * 2f + big * 0.4f
+            }
+            val label = TextUtils.ellipsize(row.label, text, right - lx - pad * 2 - vw, TextUtils.TruncateAt.END).toString()
+            c.drawText(label, lx, base, text)
             if (valueText != null) c.drawText(valueText, right - pad - vw, base, if (sel) text else dim)
             if (editingThis) {
                 val bx0 = left + pad; val bx1 = right - pad
@@ -336,7 +473,12 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         y += shown * rowH + pad * 0.5f
         if (helpLayout != null) {
             c.save(); c.translate(left + pad, y); helpLayout.draw(c); c.restore()
-            y += helpH
+        }
+        y += helpRoom
+        val g = s.page.graph
+        if (g != null && graphSide > 0f) {
+            drawCurves(c, g, (w - graphSide) / 2f, y, graphSide, s.index - g.firstPoint)
+            y += graphSide + pad * 0.6f
         }
         dim.textSize = small
         val hint = when {
@@ -345,6 +487,55 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             else -> "Back / Next: move    Play: pick"
         }
         c.drawText(TextUtils.ellipsize(hint, dim, right - left - pad * 2, TextUtils.TruncateAt.END).toString(), left + pad, y + small * 1.2f, dim)
+    }
+
+    /** The curves of [g] in a square at ([x], [y]) of side [side]; point [picked] of a single curve stands out. */
+    private fun drawCurves(c: Canvas, g: Graph, x: Float, y: Float, side: Float, picked: Int) {
+        r.set(x, y, x + side, y + side)
+        dotPaint.color = Color.argb(160, 0, 0, 0)
+        c.drawRoundRect(r, side * 0.03f, side * 0.03f, dotPaint)
+        line.strokeWidth = side * 0.006f
+        line.color = Color.argb(90, 190, 198, 220)
+        for (q in 1..3) {
+            val t = side * q / 4f
+            c.drawLine(x + t, y, x + t, y + side, line); c.drawLine(x, y + t, x + side, y + t, line)
+        }
+        c.drawLine(x, y + side, x + side, y, line)
+        line.color = Color.rgb(120, 128, 160)
+        c.drawRect(r, line)
+        val single = g.channels.size == 1
+        // the master curve last, so it sits on top of the colour ones
+        for (ch in g.channels.sortedDescending()) {
+            val ys = FxDefs.curvePoints(host.fx, FxDefs.CURVE_KEYS[ch]).let { p -> FloatArray(p.size) { p[it] / 100f } }
+            val m = FxMath.curveTangents(ys)
+            curvePath.reset()
+            val steps = 48
+            for (i in 0..steps) {
+                val t = i / steps.toFloat()
+                val px = x + t * side; val py = y + (1f - FxMath.curveAt(ys, m, t)) * side
+                if (i == 0) curvePath.moveTo(px, py) else curvePath.lineTo(px, py)
+            }
+            line.color = CURVE_COLORS[ch]
+            line.strokeWidth = side * (if (single) 0.016f else 0.011f)
+            c.drawPath(curvePath, line)
+            if (!single) continue
+            for (i in ys.indices) {
+                val px = x + FxMath.CURVE_X[i] * side; val py = y + (1f - ys[i]) * side
+                val big = i == picked
+                dotPaint.color = if (big) hiFill.color else CURVE_COLORS[ch]
+                val rad = side * (if (big) 0.045f else 0.025f)
+                c.drawCircle(px, py, rad, dotPaint)
+                if (big) { ring.strokeWidth = side * 0.012f; c.drawCircle(px, py, rad, ring) }
+            }
+        }
+    }
+
+    private companion object {
+        /** Curve colours: all, red, green, blue. */
+        val CURVE_COLORS = intArrayOf(Color.WHITE, Color.rgb(255, 96, 96), Color.rgb(96, 220, 120), Color.rgb(110, 160, 255))
+        const val EDIT_HELP = "Back and next change it. Press play when done."
+        /** The curve points in words, darkest first. */
+        val POINT_WORDS = listOf("darkest tones", "shadows", "middle tones", "lights", "brightest tones")
     }
 
     init { visibility = GONE; setWillNotDraw(false) }

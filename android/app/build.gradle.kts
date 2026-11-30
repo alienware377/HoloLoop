@@ -73,4 +73,6 @@ dependencies {
     implementation("androidx.media3:media3-common:1.4.1")
 
     testImplementation("junit:junit:4.13.2")
+    // the real org.json for parsing in unit tests (android.jar only has stubs)
+    testImplementation("org.json:json:20240303")
 }

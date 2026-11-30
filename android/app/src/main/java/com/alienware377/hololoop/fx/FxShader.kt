@@ -1,5 +1,7 @@
 package com.alienware377.hololoop.fx
 
+import java.util.Locale
+
 /**
  * The filter maths as a GLSL ES 3.0 pass over a colour + depth picture. The colour half is
  * filtered; the depth half is copied, moved by the same glitch and pixelate distortions so the
@@ -123,6 +125,19 @@ vec4 filterMain(vec2 p, vec2 q, float blockHit) {
     float L0 = lum3(own);
 
     // ---- light ----
+    a = f_dehaze.x;
+    if (abs(a) > 0.003) {
+        if (a > 0.0) {
+            // a veil grows with the pixel's darkest channel (haze is bright and grey); take it off
+            // and stretch back to white, then give back the colour the haze washed out
+            float dc = min(own.r, min(own.g, own.b));
+            float v = a * 0.5 * dc * dc;
+            own = (own - v) / (1.0 - v);
+            own = clamp(mix(vec3(lum3(own)), own, 1.0 + v * 0.8), 0.0, 1.0);
+        } else {
+            own = mix(own, vec3(0.85), -a * 0.4);
+        }
+    }
     a = f_exposure.x;
     if (abs(a) > 0.003) own = clamp(own * pow(2.0, a * 2.0 * bandw(f_exposure, L0)), 0.0, 1.0);
     a = f_bright.x;
@@ -146,6 +161,21 @@ vec4 filterMain(vec2 p, vec2 q, float blockHit) {
         w = (1.0 - smoothstep(0.0, 0.55, L)) * bandw(f_shadows, L0);
         own = clamp(own + a * 0.35 * w * (1.0 - own), 0.0, 1.0);
         if (a < 0.0) own = clamp(own * (1.0 + a * 0.6 * w), 0.0, 1.0);
+    }
+    // whites and blacks pick their pixels by brightness, so bright or dark saturated colours keep their colour
+    a = f_whites.x;
+    if (abs(a) > 0.003) {
+        float L = lum3(own);
+        own = clamp(own * (1.0 + a * 0.25 * L * L), 0.0, 1.0);
+    }
+    // blacks goes by the brightest channel: by luma a pure blue or a deep red counts as nearly
+    // black and would be crushed to black with the real shadows
+    a = f_blacks.x;
+    if (abs(a) > 0.003) {
+        float V = max(own.r, max(own.g, own.b));
+        float k = 1.0 - V;
+        float d = a * 0.25 * k * k * k;
+        own = clamp(a > 0.0 ? own + d : own * (max(V + d, 0.0) / max(V, 1e-4)), 0.0, 1.0);
     }
     a = f_gamma.x;
     if (abs(a) > 0.003) own = mix(own, pow(max(own, 0.0), vec3(pow(2.0, -a * 1.5))), bandw(f_gamma, L0));
@@ -230,6 +260,50 @@ vec4 filterMain(vec2 p, vec2 q, float blockHit) {
         float cs = sat3(own);
         own = clamp(mix(vec3(L), own, 1.0 + a * (1.0 - cs) * bandw(f_vib, L0)), 0.0, 1.0);
     }
+#ifdef FX_CALIB
+    own = clamp(uCalib * own, 0.0, 1.0);
+#endif
+#ifdef FX_HSL
+    {
+        vec3 hv = rgb2hsv(own);
+        // greys and near-black hue noise stay out; dark but strong colours still count fully
+        float sw = smoothstep(0.0, 0.2, hv.y) * smoothstep(0.0, 0.03, sat3(own));
+        float dh = 0.0;
+        float ds = 0.0;
+        float dl = 0.0;
+        float bw = 0.0;
+//HSL_TERMS
+        hv.x = fract(hv.x + dh * HSL_HUE);
+        vec3 c2 = hsv2rgb(hv);
+        // saturation around the pixel's own brightness, like the Saturation filter
+        c2 = clamp(mix(vec3(lum3(c2)), c2, 1.0 + ds), 0.0, 1.0);
+        float k = dl * 0.8;
+        if (k < 0.0) c2 *= exp2(k);
+        else if (k > 0.0) {
+            // brighten the colour itself, and only what no longer fits goes towards white
+            // (by how much it overflows, so a tiny change makes a tiny difference)
+            float g = exp2(k);
+            float m = max(c2.r, max(c2.g, c2.b));
+            if (m * g > 1.0) c2 = mix(c2 / max(m, 1e-4), vec3(1.0), (m * g - 1.0) / (m * g));
+            else c2 *= g;
+        }
+        own = clamp(c2, 0.0, 1.0);
+    }
+#endif
+#ifdef FX_CURVE
+    own = vec3(texture(uCurve, vec2(own.r * 0.99609375 + 0.001953125, 0.5)).r,
+               texture(uCurve, vec2(own.g * 0.99609375 + 0.001953125, 0.5)).g,
+               texture(uCurve, vec2(own.b * 0.99609375 + 0.001953125, 0.5)).b);
+#endif
+#ifdef FX_TONE
+    {
+        float L = lum3(own);
+        float sp = 0.5 - uToneBal * 0.35;
+        float wh = smoothstep(sp - 0.3, sp + 0.3, L);
+        vec3 off = uToneSh * (1.0 - wh) * smoothstep(0.0, 0.12, L) + uToneHi * wh * (1.0 - 0.6 * smoothstep(0.9, 1.0, L));
+        own = clamp(own + off, 0.0, 1.0);
+    }
+#endif
 
     // ---- style ----
     a = f_mono.x;
@@ -325,19 +399,46 @@ vec4 filterMain(vec2 p, vec2 q, float blockHit) {
      * The fragment shader with only the filters in [active] adjustable.
      * uC / uD: the colour and depth halves of the input in texture uv (x0, y0, x1, y1), v up.
      */
+    private fun num(v: Float) = String.format(Locale.US, "%.7f", v)
+
+    /**
+     * The colour mixer's sum over its bands, only for the bands that are on. A band's weight is
+     * 1 at its centre and eases to 0 at its neighbours' centres (the same as [FxMath.bandWeight]),
+     * so the weights always add up to 1 and nothing has a hard edge.
+     */
+    private fun hslTerms(active: Set<String>): String = buildString {
+        FxDefs.BAND_KEYS.forEachIndexed { i, key ->
+            if (key !in active) return@forEachIndexed
+            val (lo, hi) = FxMath.bandSpan(i)
+            val c = FxMath.BAND_DEG[i] / 360f
+            append("        { float d = fract(hv.x - ").append(num(c)).append(" + 0.5) - 0.5;\n")
+            append("          bw = (1.0 - smoothstep(0.0, 1.0, d >= 0.0 ? d * ").append(num(360f / hi))
+                .append(" : -d * ").append(num(360f / lo)).append(")) * sw;\n")
+            append("          dh += bw * f_").append(key).append(".x; ds += bw * f_").append(key)
+                .append(".y; dl += bw * f_").append(key).append(".z; }\n")
+        }
+    }
+
     fun frag(active: Set<String>): String = buildString {
         append("#version 300 es\nprecision highp float;\nprecision highp sampler2D;\nout vec4 fragColor;\n")
         append("uniform sampler2D uTex;\nuniform vec2 uOut;\nuniform vec4 uC;\nuniform vec4 uD;\nuniform vec2 uHalf;\n")
         append("uniform vec2 uSize;\nuniform float uBlur;\nuniform float uSeed;\nuniform float uGrainSize;\nuniform float uGrainColor;\n")
         append("uniform float uVigSize;\nuniform float uTime;\nuniform float uBokehMode;\nuniform float uBokehDensity;\n")
         append("uniform vec3 uMono;\nuniform vec3 uGrad[6];\nuniform int uGradN;\n")
+        // the filters without a single amount are left out entirely unless they are on
+        if ("calib" in active) append("#define FX_CALIB 1\nuniform mat3 uCalib;\n")
+        if (FxDefs.BAND_KEYS.any { it in active }) append("#define FX_HSL 1\nconst float HSL_HUE = ").append(num(FxMath.HSL_HUE_DEG / 360f)).append(";\n")
+        if (FxDefs.CURVE_KEYS.any { it in active }) append("#define FX_CURVE 1\nuniform sampler2D uCurve;\n")
+        if ("tone" in active) append("#define FX_TONE 1\nuniform vec3 uToneSh;\nuniform vec3 uToneHi;\nuniform float uToneBal;\n")
         for (f in FxDefs.FILTERS) {
+            // of those without an amount, only the colour bands that are on need their numbers
+            if (f.amountless && (f.key !in FxDefs.BAND_KEYS || f.key !in active)) continue
             if (f.key in active) append("uniform vec3 f_").append(f.key).append(";\n")
             else append("const vec3 f_").append(f.key).append(" = vec3(0.0);\n")
         }
         append("vec2 local(vec2 p) { return clamp(vec2(p.x / uSize.x, 1.0 - p.y / uSize.y), uHalf, 1.0 - uHalf); }\n")
         append("vec3 SRC(vec2 p) { return texture(uTex, uC.xy + local(p) * (uC.zw - uC.xy)).rgb; }\n")
-        append(BODY)
+        append(BODY.replace("//HSL_TERMS\n", hslTerms(active)))
         append("""
 void main() {
     vec2 uv = gl_FragCoord.xy / uOut;

@@ -5,6 +5,8 @@ import android.opengl.GLES30
 import android.os.SystemClock
 import android.util.Log
 import com.alienware377.hololoop.gl.GlUtil
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Runs the video filters over a colour + depth texture into a texture of its own (GL thread).
@@ -23,9 +25,21 @@ class FxPass {
     private var outW = 0
     private var outH = 0
     private var seed = 0f
+    private var curveTex = 0
+    private var curveKey: IntArray? = null
+    private val curvePts = IntArray(FxDefs.CURVE_KEYS.size * FxDefs.CURVE_POINTS.size)
+    private var curveBuf: ByteBuffer? = null
+
+    /** The settings the numbers below were worked out for; they only change when the settings do. */
+    private var lastSt: FxState? = null
+    private var calib = FloatArray(9)
+    private var toneSh = FloatArray(3)
+    private var toneHi = FloatArray(3)
+    private val bandIds = FxDefs.BAND_KEYS.associateWith { k -> arrayOf(k + "_hue", k + "_sat", k + "_lum") }
 
     private fun program(active: Set<String>): Int {
-        val key = active.sorted().joinToString(",")
+        // the four curves share one shader, so they share one program too
+        val key = active.map { if (it in FxDefs.CURVE_KEYS) "curve" else it }.toSortedSet().joinToString(",")
         programs[key]?.let { return it }
         val p = runCatching { GlUtil.link(FxShader.VERT, FxShader.frag(active)) }
             .onFailure { Log.w("HoloLoop", "filter shader failed for $key", it) }.getOrDefault(0)
@@ -71,6 +85,17 @@ class FxPass {
         val cw = if (depthLoc >= 2) w / 2f else w.toFloat()
         val ch = if (depthLoc >= 2) h.toFloat() else h / 2f
 
+        val curves = FxDefs.CURVE_KEYS.any { it in active }
+        if (st !== lastSt) {
+            if ("calib" in active) calib = calibMatrix(st)
+            if ("tone" in active) {
+                toneSh = FxMath.toneOffset(st["tone_sh_hue"].toFloat(), st["tone_sh_sat"] / 100f)
+                toneHi = FxMath.toneOffset(st["tone_hi_hue"].toFloat(), st["tone_hi_sat"] / 100f)
+            }
+            // before the picture is bound: baking the curves binds their own texture
+            if (curves) updateCurves(st)
+            lastSt = st
+        }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo)
         GLES30.glViewport(0, 0, w, h)
         GLES30.glUseProgram(prog)
@@ -102,8 +127,26 @@ class FxPass {
         }
         GLES30.glUniform3fv(loc("uGrad"), 6, ga, 0)
         GLES30.glUniform1i(loc("uGradN"), grad.size.coerceIn(2, 6))
+        if ("calib" in active) GLES30.glUniformMatrix3fv(loc("uCalib"), 1, false, calib, 0)
+        if ("tone" in active) {
+            GLES30.glUniform3f(loc("uToneSh"), toneSh[0], toneSh[1], toneSh[2])
+            GLES30.glUniform3f(loc("uToneHi"), toneHi[0], toneHi[1], toneHi[2])
+            GLES30.glUniform1f(loc("uToneBal"), st["tone_balance"] / 100f)
+        }
+        if (curves && curveTex != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
+            GLES30.glUniform1i(loc("uCurve"), 1)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        }
         for (f in FxDefs.FILTERS) {
             if (f.key !in active) continue
+            if (f.group == FxDefs.Group.HSL) {
+                val ids = bandIds.getValue(f.key)
+                GLES30.glUniform3f(loc("f_" + f.key), st[ids[0]] / 100f, st[ids[1]] / 100f, st[ids[2]] / 100f)
+                continue
+            }
+            if (f.amountless) continue
             val a = st.amount(f) / 100f
             val (y, z) = when {
                 f.group == FxDefs.Group.GLITCH -> st["${f.key}_speed"] / 100f to 0f
@@ -119,10 +162,45 @@ class FxPass {
         return outTex
     }
 
+    private fun calibMatrix(st: FxState): FloatArray {
+        fun v(id: String) = st["calib_$id"] / 100f
+        return FxMath.calibMatrix(v("balance"),
+            floatArrayOf(v("red_hue"), v("green_hue"), v("blue_hue")),
+            floatArrayOf(v("red_sat"), v("green_sat"), v("blue_sat")))
+    }
+
+    /** The four tone curves as a 256 x 1 lookup, baked again only when a curve point changes. */
+    private fun updateCurves(st: FxState) {
+        val n = FxDefs.CURVE_POINTS.size
+        FxDefs.CURVE_KEYS.forEachIndexed { c, key -> FxDefs.curvePoints(st, key).copyInto(curvePts, c * n) }
+        if (curveTex != 0 && curvePts.contentEquals(curveKey)) return
+        if (curveTex == 0) {
+            val ids = IntArray(1)
+            GLES30.glGenTextures(1, ids, 0); curveTex = ids[0]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 256, 1, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+        }
+        val buf = curveBuf ?: ByteBuffer.allocateDirect(256 * 4).order(ByteOrder.nativeOrder()).also { curveBuf = it }
+        fun pts(c: Int) = curvePts.copyOfRange(c * n, c * n + n)
+        buf.clear()
+        buf.put(FxMath.bakeCurves(pts(0), pts(1), pts(2), pts(3)))
+        buf.position(0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, curveTex)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+        GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 256, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        curveKey = curvePts.copyOf()
+    }
+
     /** GL thread. */
     fun release() {
         for (p in programs.values) if (p > 0) GLES30.glDeleteProgram(p)
         programs.clear()
+        if (curveTex != 0) GLES30.glDeleteTextures(1, intArrayOf(curveTex), 0)
+        curveTex = 0; curveKey = null; lastSt = null
         if (outTex != 0) { GLES30.glDeleteTextures(1, intArrayOf(outTex), 0); GLES30.glDeleteFramebuffers(1, intArrayOf(fbo), 0) }
         outTex = 0; fbo = 0; outW = 0; outH = 0
     }
