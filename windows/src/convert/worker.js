@@ -2,7 +2,7 @@
 // Runs in an Electron utilityProcess so a crash in ffmpeg or the GPU driver can
 // never take the player down. One job at a time.
 const { convert, convertImage } = require('./convert');
-const { analyze } = require('./framing');
+const { analyze, panelsOnly } = require('./framing');
 
 const port = process.parentPort;
 let ctrl = null;
@@ -13,7 +13,10 @@ port.on('message', async (e) => {
   if (m.type === 'framing') {
     ctrl = new AbortController();
     try {
-      const framing = await analyze(m.file, { rgbd: m.rgbd !== false, signal: ctrl.signal, onProgress: (p) => port.postMessage({ type: 'progress', id: m.id, p }) });
+      // framing from before copies were looked for: only redo it when the video turns out to be copies
+      const quick = m.prev ? await panelsOnly(m.file, { rgbd: m.rgbd !== false, signal: ctrl.signal }) : null;
+      const framing = quick && !quick.panels ? { ...m.prev, v: quick.v, panels: null }
+        : await analyze(m.file, { rgbd: m.rgbd !== false, signal: ctrl.signal, onProgress: (p) => port.postMessage({ type: 'progress', id: m.id, p }) });
       port.postMessage({ type: 'framed', id: m.id, framing });
     } catch (err) {
       port.postMessage({ type: 'framefail', id: m.id, cancelled: !!err.cancelled, error: String(err && err.message || err).slice(0, 1000) });

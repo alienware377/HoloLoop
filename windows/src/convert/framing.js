@@ -17,9 +17,11 @@ const path = require('path');
 const ort = require('onnxruntime-node');
 const { FFMPEG, probe, spawn } = require('./media');
 const { Poses } = require('./bodies');
+const { findPanels } = require('./panels');
 
 const MODELS = path.join(__dirname, '..', '..', 'models').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 const GO_ASPECT = 1440 / 2560;
+const FRAMING_V = 8;             // the converter redoes framing older than this
 const HALF_W = 480;              // analysis width of the colour picture
 const FACE = 640;                // YuNet's fixed input size
 
@@ -136,6 +138,8 @@ async function analyze(file, { rgbd = true, onProgress, signal } = {}) {
   const faceEp = await faces.open();
   const poses = new Poses();
   const poseEp = await poses.open();
+  // two or three tall copies side by side: frame only the one that shows the most
+  const panels = await findPanels(file, info, { rgbd, faces: faceEp ? faces : null, poses: poseEp ? poses : null, signal });
 
   const args = ['-hide_banner', '-v', 'error', '-i', file, '-an', '-sn',
     '-vf', `${still ? '' : `fps=${rate},`}scale=${FW}:${HH}:flags=area,format=rgb24`, ...(still ? ['-frames:v', '1'] : []), '-f', 'rawvideo', 'pipe:1'];
@@ -254,6 +258,10 @@ async function analyze(file, { rgbd = true, onProgress, signal } = {}) {
   while (x1 > HALF_W * 2 / 3 && colMax[x1] < dark) x1--;
   while (y0 < HH / 3 && rowMax[y0] < dark) y0++;
   while (y1 > HH * 2 / 3 && rowMax[y1] < dark) y1--;
+  if (panels) {
+    x0 = Math.round(panels.rect[0] * HALF_W); x1 = Math.round(panels.rect[2] * HALF_W) - 1;
+    y0 = Math.round(panels.rect[1] * HH); y1 = Math.round(panels.rect[3] * HH) - 1;
+  }
   const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
   const content = [x0 / HALF_W, y0 / HH, (x1 + 1) / HALF_W, (y1 + 1) / HH];
   const contentAspect = (cw * colorW / HALF_W) / (ch * colorH / HH);
@@ -327,8 +335,10 @@ async function analyze(file, { rgbd = true, onProgress, signal } = {}) {
     idx.forEach((k, j) => keys.push([+fr[k].t.toFixed(2), +cs[k].toFixed(4), +ws[k].toFixed(4), j === 0 ? 1 : 0]));
   }
 
-  const rot = rotationTrack(frames, rate, contentAspect);
-  const close = closeUpTrack(frames, rate, minW, cw, x0, x1, rot);
+  // a copy is already tall, and its people are upright in it: never turn
+  const upright = { keys: [[0, 0, 0.5, 1]], usual: null, st: frames.map(() => 0), sm: frames.map(() => 0.5) };
+  const rot = panels ? upright : rotationTrack(frames, rate, contentAspect);
+  const close = panels ? { keys: upright.keys, share: 0 } : closeUpTrack(frames, rate, minW, cw, x0, x1, rot);
   if (process.env.HL_DEBUG_BIG) require('fs').writeFileSync(process.env.HL_DEBUG_BIG, JSON.stringify({ minW, cw, x0, x1, HH, frames: frames.map((f) => {
     let nf = 0, a = -1, b = -1; if (f.near) for (let x = x0; x <= x1; x++) if (f.near[x]) { nf++; if (a < 0) a = x; b = x; }
     const bx = f.turn?.raw?.box;
@@ -337,7 +347,7 @@ async function analyze(file, { rgbd = true, onProgress, signal } = {}) {
   }) }));
   const total = summary.follow + summary.half + summary.fit;
   const decided = minW >= 0.92 ? 'portrait' : summary.fit / total > 0.85 ? 'fit' : summary.follow / total > 0.6 ? 'follow' : 'mixed';
-  return { v: 6, width: info.width, height: info.height, content: content.map((v) => +v.toFixed(4)), aspect: +contentAspect.toFixed(4), minW: +minW.toFixed(4), keys,
+  return { v: FRAMING_V, panels, width: info.width, height: info.height, content: content.map((v) => +v.toFixed(4)), aspect: +contentAspect.toFixed(4), minW: +minW.toFixed(4), keys,
     rot: rot.keys, rotBig: close.keys, closeUps: close.share, usual: rot.usual, rotMinW: +Math.min(1, GO_ASPECT * contentAspect).toFixed(4),
     summary: { ...summary, decided, faces: faceEp ? frames.reduce((a, f) => a + (f.faces ? 1 : 0), 0) : null, frames: frames.length, rate } };
 }
@@ -541,4 +551,13 @@ function closeUpTrack(frames, rate, minW, cw, x0, x1, rot) {
   return { keys, share: +(on.filter(Boolean).length / Math.max(1, N)).toFixed(2) };
 }
 
-module.exports = { analyze, Faces };
+// Only looks for side-by-side copies (for framing made before they were looked for).
+async function panelsOnly(file, { rgbd = true, signal } = {}) {
+  const info = await probe(file);
+  const faces = new Faces(), poses = new Poses();
+  const fe = await faces.open(), pe = await poses.open();
+  try { return { v: FRAMING_V, panels: await findPanels(file, info, { rgbd, faces: fe ? faces : null, poses: pe ? poses : null, signal }) }; }
+  finally { await faces.close(); await poses.close(); }
+}
+
+module.exports = { analyze, panelsOnly, Faces, FRAMING_V };

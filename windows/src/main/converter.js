@@ -11,7 +11,7 @@ const hevc = require('./hevc');
 const { pickSmallEncoder } = require('../convert/media');
 
 let worker = null, workerReady = false, current = null, idleTimer = null;
-const FRAMING_V = 5;           // bump when framing rules change, so videos get re-checked
+const FRAMING_V = 8;           // bump when framing rules change, so videos get re-checked (same as framing.js)
 let allowed = () => true;            // set by main: sleep/when policy
 let held = false;                    // a move of the folders needs everything quiet
 const listeners = new Set();
@@ -124,7 +124,10 @@ function tickFrame() {
   ensureFrameWorker();
   if (!fready) return;
   fcurrent = { id: fr.id, name: fr.name };
-  fworker.postMessage({ type: 'framing', id: fr.id, file: fr.cachePath || fr.path, rgbd: true });
+  // framing from 5 to 7 only lacks the side-by-side copies check, which is quick on its own
+  const old = fr.meta && fr.meta.framing;
+  const prev = old && !old.failed && old.v >= 5 && old.v < FRAMING_V && old.rotBig ? old : null;
+  fworker.postMessage({ type: 'framing', id: fr.id, file: fr.cachePath || fr.path, rgbd: true, prev });
 }
 
 function nextItem() {
