@@ -48,6 +48,9 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
     @Volatile var animating = false
         private set
     @Volatile private var lastAnimNs = 0L
+    /** When the last drawing with a new video frame was made. */
+    @Volatile var freshAtNs = 0L
+        private set
     private fun poke() { poked = true; onChange?.invoke() }
 
     /** True when a drawing now would show something new. Safe to call from any thread. */
@@ -146,6 +149,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
         frames++
         if (fresh) passes++
         val now = System.nanoTime()
+        if (fresh) freshAtNs = now
         if (now - fpsSince > 10_000_000_000L) {
             if (fpsSince > 0) android.util.Log.i("HoloLoop", "draw %.1f/s, new frames %.1f/s, edges ${lk?.edgeFix ?: 0}".format(frames * 1e9 / (now - fpsSince), passes * 1e9 / (now - fpsSince)))
             fpsSince = now; frames = 0; passes = 0

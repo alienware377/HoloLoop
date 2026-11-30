@@ -63,7 +63,8 @@ class HologramPresentation(
                 // due times step by exactly one period, so e.g. 45 a second draws 3 of every 4 refreshes
                 if (frameTimeNanos - lastPaced >= period - 1_500_000L) {
                     lastPaced = if (frameTimeNanos - lastPaced > 2 * period) frameTimeNanos else lastPaced + period
-                    if (renderer.needsDraw()) glView.requestRender()
+                    // a playing video already draws at this rate, and moving filters go along with its frames
+                    if (System.nanoTime() - renderer.freshAtNs > period * 3 / 2 && renderer.needsDraw()) glView.requestRender()
                 }
             }
             Choreographer.getInstance().postFrameCallback(this)
