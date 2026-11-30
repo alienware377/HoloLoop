@@ -73,12 +73,15 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         override fun pick() { stack += Spot(page()); editing = false }
     }
 
-    /** A number or a list of choices: [get] and [set] it, [text] shows it. [step] 0 picks one from the range. */
+    /**
+     * A number or a list of choices: [get] and [set] it, [text] shows it. [step] 0 picks one from the range.
+     * A number is changed with back and next once picked; a choice goes to its next option each time it is picked.
+     */
     private class Adjust(val min: Int, val max: Int, val isChoice: Boolean, val get: () -> Int, val set: (Int) -> Unit, val text: (Int) -> String, val step: Int = 0)
 
     private inner class ValueRow(override val label: String, override val help: String?, override val adjust: Adjust) : Row() {
         override fun value() = adjust.text(adjust.get())
-        override fun pick() { editing = !editing }
+        override fun pick() { if (adjust.isChoice) cycle(adjust) else editing = !editing }
     }
 
     private fun fieldRow(f: FxDefs.Field, label: String, help: String?) = ValueRow(label, help,
@@ -207,25 +210,25 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         val f = row?.adjust
         if (editing && f != null) {
             val cur = f.get()
-            val next = if (f.isChoice) {
-                if (repeat > 0 && repeat % 4 != 0) return
-                val n = f.max - f.min + 1
-                f.min + ((cur - f.min + dir) % n + n) % n
-            } else {
-                val step = when {
-                    f.step > 0 -> if (repeat > 12) f.step * 5 else f.step
-                    f.max - f.min <= 10 -> 1
-                    repeat > 12 -> 10
-                    else -> 5
-                }
-                (cur + dir * step).coerceIn(f.min, f.max)
+            val step = when {
+                f.step > 0 -> if (repeat > 12) f.step * 5 else f.step
+                f.max - f.min <= 10 -> 1
+                repeat > 12 -> 10
+                else -> 5
             }
+            val next = (cur + dir * step).coerceIn(f.min, f.max)
             if (next != cur) f.set(next)
             invalidate(); return
         }
         if (repeat > 0 && repeat % 3 != 0) return
         s.index = ((s.index + dir) % rows.size + rows.size) % rows.size
         invalidate()
+    }
+
+    /** The choice [f] goes to its next option, from the last back to the first. */
+    private fun cycle(f: Adjust) {
+        val n = f.max - f.min + 1
+        if (n > 1) f.set(f.min + (f.get() - f.min + 1) % n)
     }
 
     /** A short press on play: pick the row, or finish changing a value. */
@@ -279,7 +282,7 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         val shown = rows.size.coerceAtMost(visible)
 
         val cur = rows.getOrNull(s.index)
-        val helpText = if (editing) cur?.adjust?.let { if (it.isChoice) null else "Back and next change it. Press play when done." } ?: cur?.help else cur?.help
+        val helpText = if (editing) "Back and next change it. Press play when done." else cur?.help
         helpPaint.textSize = small
         val textW = (w - pad * 4).toInt().coerceAtLeast(1)
         val helpLayout = helpText?.let { StaticLayout.Builder.obtain(it, 0, it.length, helpPaint, textW).setAlignment(Layout.Alignment.ALIGN_NORMAL).setMaxLines(4).setEllipsize(TextUtils.TruncateAt.END).build() }
@@ -319,10 +322,10 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             val label = TextUtils.ellipsize(row.label, text, right - left - pad * 3 - vw, TextUtils.TruncateAt.END).toString()
             c.drawText(label, left + pad, base, text)
             if (valueText != null) c.drawText(valueText, right - pad - vw, base, if (sel) text else dim)
-            if (editingThis && !f!!.isChoice) {
+            if (editingThis) {
                 val bx0 = left + pad; val bx1 = right - pad
                 val by = y0 + rowH * 0.82f
-                val frac = (f.get() - f.min).toFloat() / (f.max - f.min).coerceAtLeast(1)
+                val frac = (f!!.get() - f.min).toFloat() / (f.max - f.min).coerceAtLeast(1)
                 r.set(bx0, by, bx1, by + rowH * 0.06f); c.drawRoundRect(r, rowH, rowH, track)
                 val zero = if (f.min < 0) (0f - f.min) / (f.max - f.min) else 0f
                 val a = bx0 + (bx1 - bx0) * minOf(zero, frac); val b = bx0 + (bx1 - bx0) * maxOf(zero, frac)
@@ -338,6 +341,7 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         dim.textSize = small
         val hint = when {
             editing -> "Back / Next: change    Play: done"
+            cur?.adjust?.isChoice == true -> "Back / Next: move    Play: change"
             else -> "Back / Next: move    Play: pick"
         }
         c.drawText(TextUtils.ellipsize(hint, dim, right - left - pad * 2, TextUtils.TruncateAt.END).toString(), left + pad, y + small * 1.2f, dim)
