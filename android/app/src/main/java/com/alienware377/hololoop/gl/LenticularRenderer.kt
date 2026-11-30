@@ -10,6 +10,7 @@ import com.alienware377.hololoop.media.HologramTexture
 import com.alienware377.hololoop.media.PlaybackEvents
 import com.alienware377.hololoop.media.TextureFactory
 import com.alienware377.hololoop.media.VideoTexture
+import com.alienware377.hololoop.model.DepthCurve
 import com.alienware377.hololoop.model.HologramItem
 import com.alienware377.hololoop.model.Look
 import com.alienware377.hololoop.model.HologramKind
@@ -91,6 +92,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
 
     private var fxPass = FxPass()
     private var outline = OutlinePass(context)
+    private var curve = DepthCurvePass(context)
     private var focusProbe = FocusProbe(context)
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -101,6 +103,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
         quadVbo = GlUtil.fullscreenQuadVbo()
         fxPass = FxPass()
         outline = OutlinePass(context)
+        curve = DepthCurvePass(context)
         focusProbe = FocusProbe(context)
     }
 
@@ -168,13 +171,20 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
         var depthId = if (fxs == null) tex.depthTex.takeIf { it != 0 } ?: src else src
         if (item.isRgbd) updateFraming(item, tex)
         var focus = lk?.focus ?: item.focus
+        val curveOn = item.isRgbd && lk != null && DepthCurve.active(lk.depthCurveOn, lk.depthCurve)
+        if (!curveOn) curve.idle()
         if (item.isRgbd && lk != null) {
             val inv = item.depthInversion != lk.depthInvert
+            val moved = fresh || fxs != null
             // thicker outlines: along the picture's sideways direction (the framing map's first column)
-            depthId = outline.apply(depthId, tex.texW, tex.texH, item.depthLoc, inv, lk.outline, fmap[0], fmap[3], fresh || fxs != null, item)
+            depthId = outline.apply(depthId, tex.texW, tex.texH, item.depthLoc, inv, lk.outline, fmap[0], fmap[3], moved, item)
+            // the depth curve last, so everything that reads depth after this sees the remapped one
+            if (curveOn) {
+                depthId = curve.apply(depthId, tex.texW, tex.texH, item.depthLoc, inv, lk.depthCurve, moved || outline.ran, item)
+            }
             if (lk.followPerson > 0) {
                 val first = focusProbe.waiting
-                focus = focusProbe.focus(item, depthId, item.depthLoc, inv, fmap, lk.focus, lk.followPerson / 100f, fresh)
+                focus = focusProbe.focus(item, depthId, item.depthLoc, inv, fmap, lk.focus, lk.followPerson / 100f, fresh || curve.changed)
                 // the first reading of an item: draw once more to pick it up (a still or a paused video has no next frame)
                 if (!first && focusProbe.waiting && !fresh) poked = true
             }
@@ -308,7 +318,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
 
     /** Free the decoder and textures (GL thread). */
     fun release() {
-        texture?.release(); texture = null; currentItem = null; fxPass.release(); outline.release(); focusProbe.release()
+        texture?.release(); texture = null; currentItem = null; fxPass.release(); outline.release(); curve.release(); focusProbe.release()
         for (p in rgbdPrograms.values) GLES30.glDeleteProgram(p)
         rgbdPrograms.clear(); uniforms.clear()
     }

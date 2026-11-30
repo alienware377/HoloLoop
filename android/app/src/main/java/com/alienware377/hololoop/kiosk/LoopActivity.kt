@@ -868,6 +868,10 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         fun showMove() { moveBtn.text = "Steady moving things: " + moveModes[prefs.look.steadyMove.coerceIn(0, moveModes.size - 1)] }
         moveBtn.setOnClickListener { pushLook { it.copy(steadyMove = (prefs.look.steadyMove + 1) % moveModes.size) }; showMove() }
         showMove()
+        // the depth curve: nine dots to drag, under the 3D look switches
+        val lookSection = findViewById<android.widget.LinearLayout>(R.id.secLookBody)
+        val depthPanel = DepthCurvePanel(this, { prefs.look }, { pushLook(it) })
+        lookSection.addView(depthPanel.build(), lookSection.indexOfChild(flip) + 1)
         val coolBtn = findViewById<MaterialButton>(R.id.coolBtn)
         val coolFps = findViewById<Slider>(R.id.coolFpsSlider)
         fun showCool() {
@@ -897,7 +901,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         refreshLens = { showLens() }
         showLook()
         lookEditor = { pushLook(it) }
-        refreshLookUi = { showLook(); showEdge(); showSteady(); showMove(); render() }
+        refreshLookUi = { showLook(); showEdge(); showSteady(); showMove(); depthPanel.refresh(); render() }
         localLook.setOnCheckedChangeListener { _, on ->
             if (on && !prefs.useLocalLook) prefs.localLook = prefs.pcLook     // start from what the PC had
             prefs.useLocalLook = on; presentation?.look = prefs.look; refreshLookUi(); goMenu?.refresh()

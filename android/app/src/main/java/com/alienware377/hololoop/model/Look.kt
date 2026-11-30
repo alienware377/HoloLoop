@@ -25,6 +25,10 @@ data class Look(
     val outline: Int = 3,
     /** Focus on the person: 0..100 % of the way from [focus] alone to keeping the main person on the glass. */
     val followPerson: Int = 100,
+    /** Depth curve: remaps the depth before it is drawn. Off keeps the dots (see [DepthCurve]). */
+    val depthCurveOn: Boolean = false,
+    /** The curve's nine dots, 0..1000 per mille of depth at inputs 0, 12.5 ... 100 %. */
+    val depthCurve: List<Int> = DepthCurve.IDENTITY,
 ) {
     companion object {
         val OUTLINE_MODES = listOf(0 to "Off", 2 to "Light", 3 to "Normal", 5 to "Strong")

@@ -3,9 +3,11 @@ package com.alienware377.hololoop.kiosk
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -15,6 +17,7 @@ import android.view.View
 import com.alienware377.hololoop.fx.FxDefs
 import com.alienware377.hololoop.fx.FxMath
 import com.alienware377.hololoop.fx.FxState
+import com.alienware377.hololoop.model.DepthCurve
 import com.alienware377.hololoop.model.Look
 
 /**
@@ -116,9 +119,10 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
 
     /**
      * A small tone-curve picture under a page's rows: the curves [channels] (indexes into
-     * [FxDefs.CURVE_KEYS]); with one channel, the row at [firstPoint] + n is point n.
+     * [FxDefs.CURVE_KEYS]); with one channel, the row at [firstPoint] + n is point n. [depth]: the
+     * depth curve's nine points instead, with far and near marked.
      */
-    private class Graph(val channels: List<Int>, val firstPoint: Int = -1)
+    private class Graph(val channels: List<Int>, val firstPoint: Int = -1, val depth: Boolean = false)
 
     private class Page(val title: String, val graph: Graph? = null, val rows: () -> List<Row>)
     /** [helpRoom] is the tallest help on a page with a graph, so the graph keeps its size from row to row. */
@@ -185,6 +189,7 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             choiceRow("Focus on the person", "Keeps the main person on the glass, where the Go is sharpest. Glass focus then moves them: 50 on the glass, lower in front, higher behind.",
                 Look.FOLLOW_MODES.map { it.second }, { Look.FOLLOW_MODES.indexOfLast { it.first <= host.look.followPerson }.coerceAtLeast(0) },
                 { v -> edit { it.copy(followPerson = Look.FOLLOW_MODES[v].first) } }),
+            PageRow("Depth curve", { if (DepthCurve.active(host.look.depthCurveOn, host.look.depthCurve)) "On" else "Off" }, DEPTH_HELP) { depthPage() },
             choiceRow("Picture", null, listOf("Show it all", "Fill the screen"), { if (host.look.fill) 1 else 0 }, { v -> edit { it.copy(fill = v == 1) } }),
             ValueRow("Zoom", null,
                 Adjust(100, 200, false, { (host.look.zoom * 100f).toInt() }, { v -> edit { it.copy(zoom = v / 100f) } }, { "%.2fx".format(it / 100f) })),
@@ -202,6 +207,26 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
                 { v -> edit { it.copy(iterations = Look.SMOOTHNESS[v].first) } }),
             choiceRow("Flip depth", "If faces look pushed in instead of popping out.", listOf("Off", "On"), { if (host.look.depthInvert) 1 else 0 }, { v -> edit { it.copy(depthInvert = v == 1) } }),
         ) + endRows()
+    }
+
+    /** Depth curve: the on switch, ready-made curves, then the nine points from the farthest to the nearest. */
+    private fun depthPage() = Page("Depth curve", Graph(listOf(0), 2, depth = true)) {
+        fun edit(e: (Look) -> Look) = host.editLook(e)
+        val names = DepthCurve.PRESETS.map { it.name }
+        val pts = host.look.depthCurve
+        listOf<Row>(
+            choiceRow("Depth curve", "Off keeps your dots and shows the depth as it is. $DEPTH_HELP", listOf("Off", "On"),
+                { if (host.look.depthCurveOn) 1 else 0 }, { v -> edit { it.copy(depthCurveOn = v == 1) } }),
+            ValueRow("Preset", "A ready-made curve. It replaces all nine points.",
+                Adjust(0, names.size - 1, true, { DepthCurve.PRESETS.indexOfFirst { it.points == host.look.depthCurve }.coerceAtLeast(0) },
+                    { v -> edit { it.copy(depthCurve = DepthCurve.PRESETS[v].points, depthCurveOn = true) } },
+                    { v -> if (DepthCurve.PRESETS.none { it.points == host.look.depthCurve }) "Custom" else names[v] })),
+        ) + pts.indices.map { i ->
+            ValueRow(DepthCurve.NAMES[i], DEPTH_HELP,
+                Adjust(0, DepthCurve.TOP, false, { host.look.depthCurve[i] },
+                    { v -> edit { it.copy(depthCurve = DepthCurve.withPoint(it.depthCurve, i, v), depthCurveOn = true) } },
+                    { v -> depthText(v) }, step = 5))
+        } + ActionRow("Reset depth curve") { edit { it.copy(depthCurve = DepthCurve.IDENTITY) } } + endRows()
     }
 
     private fun filtersPage() = Page("Filters") {
@@ -454,6 +479,8 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             val editingThis = sel && editing && f != null
             var valueText = if (editingThis) "<  ${v ?: ""}  >" else if (row.opens) listOfNotNull(v, ">").joinToString("  ") else v
             dim.textSize = big
+            // a long value (a ready-made curve's name) leaves the label some room
+            if (valueText != null) valueText = TextUtils.ellipsize(valueText, if (sel) text else dim, (right - left - pad * 2) * 0.7f, TextUtils.TruncateAt.END).toString()
             val vw = valueText?.let { (if (sel) text else dim).measureText(it) } ?: 0f
             var lx = left + pad
             row.dot()?.let { col ->
@@ -512,25 +539,34 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         line.color = Color.rgb(120, 128, 160)
         c.drawRect(r, line)
         val single = g.channels.size == 1
+        if (g.depth) {
+            // dark to light along the bottom edge, with far on the left and near on the right
+            val bar = side * 0.03f
+            r.set(x + side * 0.04f, y + side - bar - side * 0.03f, x + side * 0.96f, y + side - side * 0.03f)
+            dotPaint.shader = LinearGradient(r.left, 0f, r.right, 0f, Color.rgb(8, 9, 14), Color.rgb(235, 238, 245), Shader.TileMode.CLAMP)
+            c.drawRoundRect(r, bar / 2f, bar / 2f, dotPaint)
+            dotPaint.shader = null
+            dim.textSize = side * 0.06f
+            c.drawText("far", x + side * 0.04f, r.top - side * 0.015f, dim)
+            c.drawText("near", x + side * 0.96f - dim.measureText("near"), r.top - side * 0.015f, dim)
+        }
         // the master curve last, so it sits on top of the colour ones
-        for (ch in g.channels.sortedDescending()) {
-            val ys = FxDefs.curvePoints(host.fx, FxDefs.CURVE_KEYS[ch]).let { p -> FloatArray(p.size) { p[it] / 100f } }
-            val m = FxMath.curveTangents(ys)
+        for (pl in plots(g)) {
             curvePath.reset()
             val steps = 48
             for (i in 0..steps) {
                 val t = i / steps.toFloat()
-                val px = x + t * side; val py = y + (1f - FxMath.curveAt(ys, m, t)) * side
+                val px = x + t * side; val py = y + (1f - pl.at(t)) * side
                 if (i == 0) curvePath.moveTo(px, py) else curvePath.lineTo(px, py)
             }
-            line.color = CURVE_COLORS[ch]
+            line.color = pl.color
             line.strokeWidth = side * (if (single) 0.016f else 0.011f)
             c.drawPath(curvePath, line)
             if (!single) continue
-            for (i in ys.indices) {
-                val px = x + FxMath.CURVE_X[i] * side; val py = y + (1f - ys[i]) * side
+            for (i in pl.ys.indices) {
+                val px = x + pl.xs[i] * side; val py = y + (1f - pl.ys[i]) * side
                 val big = i == picked
-                dotPaint.color = if (big) hiFill.color else CURVE_COLORS[ch]
+                dotPaint.color = if (big) hiFill.color else pl.color
                 val rad = side * (if (big) 0.045f else 0.025f)
                 c.drawCircle(px, py, rad, dotPaint)
                 if (big) { ring.strokeWidth = side * 0.012f; c.drawCircle(px, py, rad, ring) }
@@ -538,10 +574,33 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         }
     }
 
+    /** One curve to draw: where its points sit across, their heights 0..1, the curve between them, and its colour. */
+    private class Plot(val xs: FloatArray, val ys: FloatArray, val at: (Float) -> Float, val color: Int)
+
+    private fun plots(g: Graph): List<Plot> {
+        if (g.depth) {
+            val p = host.look.depthCurve
+            val f = DepthCurve.function(p)
+            // switched off, the curve is kept but drawn greyed out
+            return listOf(Plot(DEPTH_X, FloatArray(DepthCurve.N) { p[it] / DepthCurve.TOP.toFloat() }, { t -> f(t.toDouble()).toFloat() },
+                if (host.look.depthCurveOn) Color.WHITE else Color.rgb(120, 128, 160)))
+        }
+        return g.channels.sortedDescending().map { ch ->
+            val ys = FxDefs.curvePoints(host.fx, FxDefs.CURVE_KEYS[ch]).let { p -> FloatArray(p.size) { p[it] / 100f } }
+            val m = FxMath.curveTangents(ys)
+            Plot(FxMath.CURVE_X, ys, { t -> FxMath.curveAt(ys, m, t) }, CURVE_COLORS[ch])
+        }
+    }
+
     private companion object {
         /** Curve colours: all, red, green, blue. */
         val CURVE_COLORS = intArrayOf(Color.WHITE, Color.rgb(255, 96, 96), Color.rgb(96, 220, 120), Color.rgb(110, 160, 255))
         const val EDIT_HELP = "Back and next change it. Press play when done."
+        const val DEPTH_HELP = "Left dots move far things, right dots move near things. Up brings them closer, down pushes them back."
+        /** Where the depth curve's nine points sit across the graph. */
+        val DEPTH_X = FloatArray(DepthCurve.N) { it / (DepthCurve.N - 1f) }
+        /** A depth point 0..1000 as a percent, with a decimal only when there is one (12.5%). */
+        fun depthText(v: Int) = if (v % 10 == 0) "${v / 10}%" else "${v / 10}.${v % 10}%"
         /** The curve points in words, darkest first. */
         val POINT_WORDS = listOf("darkest tones", "shadows", "middle tones", "lights", "brightest tones")
     }

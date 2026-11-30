@@ -21,6 +21,10 @@ class OutlinePass(private val context: Context) {
     private var outH = 0
     private val uniforms = HashMap<String, Int>()
 
+    /** True when the last [apply] drew a new result (the depth after it changed). */
+    var ran = false
+        private set
+
     // what the texture holds now
     private var lastSrc = 0
     private var lastKey: Any? = null
@@ -37,6 +41,7 @@ class OutlinePass(private val context: Context) {
      * [redo]: the depth changed since the last call. [key] changes when the item does.
      */
     fun apply(src: Int, w: Int, h: Int, depthLoc: Int, inverted: Boolean, radius: Int, dirU: Float, dirV: Float, redo: Boolean, key: Any?): Int {
+        ran = false
         if (radius <= 0 || w <= 0 || h <= 0 || failed) return src
         if (program == 0) {
             program = runCatching { GlUtil.program(context, "shaders/steady.vert", "shaders/outline.frag") }
@@ -77,6 +82,7 @@ class OutlinePass(private val context: Context) {
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
 
         lastSrc = src; lastKey = key; lastRadius = radius; lastInv = inverted; lastLoc = depthLoc; lastDx = dx; lastDy = dy
+        ran = true
         return outTex
     }
 

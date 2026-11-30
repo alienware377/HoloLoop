@@ -1,6 +1,7 @@
 package com.alienware377.hololoop.kiosk
 
 import android.content.Context
+import com.alienware377.hololoop.model.DepthCurve
 import com.alienware377.hololoop.model.Look
 import org.json.JSONArray
 import org.json.JSONObject
@@ -119,6 +120,7 @@ class LoopPrefs(context: Context) {
             put("iterations", l.iterations); put("depthInvert", l.depthInvert); put("filterEdge", l.filterEdge)
             put("edgeFix", l.edgeFix); put("steady", l.steady); put("steadyMove", l.steadyMove)
             put("smoothSurfaces", l.smoothSurfaces); put("outline", l.outline); put("followPerson", l.followPerson)
+            put("depthCurve", JSONObject().put("on", l.depthCurveOn).put("pts", JSONArray(DepthCurve.clean(l.depthCurve))))
         }.toString()
 
         fun lookFrom(s: String?): Look {
@@ -140,6 +142,16 @@ class LoopPrefs(context: Context) {
             smoothSurfaces = o.optBoolean("smoothSurfaces", true),
             outline = o.optInt("outline", 3).coerceIn(0, 8),
             followPerson = o.optInt("followPerson", 100).coerceIn(0, 100),
+            depthCurveOn = o.optJSONObject("depthCurve")?.optBoolean("on", false) ?: false,
+            depthCurve = curveFrom(o.optJSONObject("depthCurve")?.optJSONArray("pts")),
         )
+
+        /** The depth curve's dots from the settings JSON: nine numbers, else the identity. */
+        private fun curveFrom(a: JSONArray?): List<Int> {
+            if (a == null || a.length() != DepthCurve.N) return DepthCurve.IDENTITY
+            val v = List(DepthCurve.N) { a.optDouble(it, Double.NaN) }
+            if (v.any { it.isNaN() }) return DepthCurve.IDENTITY
+            return DepthCurve.clean(v.map { Math.round(it.coerceIn(0.0, DepthCurve.TOP.toDouble())).toInt() })
+        }
     }
 }
