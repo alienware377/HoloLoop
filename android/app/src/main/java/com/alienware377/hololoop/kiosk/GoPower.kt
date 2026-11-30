@@ -51,16 +51,19 @@ class GoPower(private val context: Context) {
 
     private fun device(): UsbDevice? = usb.deviceList.values.firstOrNull { it.vendorId == VID && it.productId == PID }
 
+    /** [d] is the Go's control chip. */
+    fun isGo(d: UsbDevice?) = d != null && d.vendorId == VID && d.productId == PID
+
     /** The Go's control chip is plugged in. */
     val present: Boolean get() = device() != null
 
     /** We may talk to it (Android asks the user once; "always" when HoloLoop opened from the plug-in popup). */
     val hasAccess: Boolean get() = device()?.let { usb.hasPermission(it) } == true
 
-    /** Shows Android's USB permission popup once per app start, if it is needed. */
-    fun askAccess() {
+    /** Shows Android's USB permission popup once per app start, if it is needed ([force]: again, after a button press). */
+    fun askAccess(force: Boolean = false) {
         val d = device() ?: return
-        if (usb.hasPermission(d) || asked) return
+        if (usb.hasPermission(d) || (asked && !force)) return
         asked = true
         val pi = PendingIntent.getBroadcast(context, 0, Intent(ACTION_PERMISSION).setPackage(context.packageName),
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -68,13 +71,13 @@ class GoPower(private val context: Context) {
     }
 
     /**
-     * Turns the Go's screen [on] or off, unless it already is. [done] gets the state read back
-     * afterwards on the main thread (null when the Go could not be reached).
+     * Turns the Go's screen [on] or off, unless it already is, sending the command at most [tries] times.
+     * [done] gets the state read back afterwards on the main thread (null when the Go could not be reached).
      */
-    fun set(on: Boolean, done: ((Boolean?) -> Unit)? = null) = worker.execute {
+    fun set(on: Boolean, tries: Int = 2, done: ((Boolean?) -> Unit)? = null) = worker.execute {
         var state = query()
         if (state != null && state != on) {
-            for (attempt in 0 until 2) {
+            for (attempt in 0 until tries) {
                 command("POWS", on)
                 Thread.sleep(300)
                 state = query()

@@ -1,11 +1,14 @@
 package com.alienware377.hololoop.kiosk
 
+import android.app.KeyguardManager
 import android.app.TimePickerDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.display.DisplayManager
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
@@ -85,6 +88,15 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     /** When the Go's display last came or went (elapsed realtime); errors right around it are not the video's fault. */
     private var displayEventAt = 0L
 
+    // the Go dropping out (see GoWatch)
+    private lateinit var goWatch: GoWatch
+    private lateinit var goNotice: GoNotice
+    /** The recovery has put the app to sleep for a moment (Sleep now, then Wake up): the schedule and the saved settings stay as they are. */
+    private var recoverySleeping = false
+    private var goReconcileAt = 0L
+    private var shownNotice: GoWatch.Notice? = null
+    private var noticeSince = 0L
+
     // the phone's heat (see HeatGuard)
     private val heat = HeatGuard()
     private lateinit var heatMonitor: HeatMonitor
@@ -153,14 +165,29 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         items = LoopItem.listFrom(prefs.playlistJson).filter { pc.isReady(it) }
         bindViews()
         root = findViewById<View>(R.id.root).apply { isFocusableInTouchMode = true; defaultFocusHighlightEnabled = false; requestFocus() }
-        goPower = GoPower(this).also { it.onAccess = { ok -> if (ok) syncGoScreen(); render() } }
+        goPower = GoPower(this).also { it.onAccess = { ok -> if (ok) syncGoScreen(); goWatch.access = ok; driveGoWatch(); render() } }
+        goNotice = GoNotice(this)
+        goWatch = GoWatch(SystemClock.elapsedRealtime(), goPower.present, ExternalDisplays.findLookingGlassDisplay(this) != null)
+        goWatch.wakeUsesPower = prefs.sleepScreenOff
+        registerReceiver(goReceiver, IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED); addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            addAction(Intent.ACTION_USER_PRESENT); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
+        })
+        askNotifications()
         // a Go button wake (or Sleep now) must survive an update or crash restart
         SleepSchedule.restore(prefs.sleepOverride)
         val store = prefs
         SleepSchedule.onOverride = { store.sleepOverride = it }
         asleep = SleepSchedule.asleep(prefs.sleep)
         spot = prefs.spotKey.takeIf { it.isNotEmpty() }?.let { it to prefs.spotMs }
-        displayListener = ExternalDisplays.registerListener(this) { main.post { displayEventAt = SystemClock.elapsedRealtime(); refreshPresentation() } }
+        displayListener = ExternalDisplays.registerListener(this) {
+            main.post {
+                displayEventAt = SystemClock.elapsedRealtime()
+                goWatch.display(ExternalDisplays.findLookingGlassDisplay(this) != null, displayEventAt)
+                refreshPresentation()
+                driveGoWatch()
+            }
+        }
         refreshPresentation()
         startMediaSession()
         heatMonitor = HeatMonitor(this) { now, t, s -> if (heat.feed(now, t, s)) heatChanged() }.also { it.start() }
@@ -198,6 +225,15 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         hideSystemBars()
         showStorage()
         findViewById<MaterialSwitch>(R.id.autoStartSwitch)?.isChecked = prefs.autoStart && Settings.canDrawOverlays(this)
+        goWatch.locked = phoneLocked(); driveGoWatch()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // the Go's USB chip came back (Android hands the plug-in to the open app)
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED && goPower.isGo(usbDeviceOf(intent))) {
+            goWatch.usb(true, SystemClock.elapsedRealtime()); driveGoWatch()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -219,6 +255,8 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(driveReceiver) }
+        runCatching { unregisterReceiver(goReceiver) }
+        goNotice.cancel()
         mediaSession?.release(); mediaSession = null
         goPower.release()
         heatMonitor.stop()
@@ -473,7 +511,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         }
         render()
     }
-    private fun wakeNow() { wakeCache = null; SleepSchedule.wakeNow(prefs.sleep); setAsleep(SleepSchedule.asleep(prefs.sleep)) }
+    private fun wakeNow() { recoverySleeping = false; wakeCache = null; SleepSchedule.wakeNow(prefs.sleep); setAsleep(SleepSchedule.asleep(prefs.sleep)) }
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
         if (ev?.action == MotionEvent.ACTION_DOWN) {
@@ -509,12 +547,20 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     private val ticker = object : Runnable {
         override fun run() {
             val sl = SleepSchedule.asleep(prefs.sleep)
-            if (sl != asleep) setAsleep(sl)
-            if (asleep && goScreenOff && SystemClock.elapsedRealtime() > goPowerPollAt) {
+            if (sl != asleep && !recoverySleeping) setAsleep(sl)
+            if (asleep && !recoverySleeping && goScreenOff && SystemClock.elapsedRealtime() > goPowerPollAt) {
                 goPowerPollAt = SystemClock.elapsedRealtime() + 15_000
                 goPower.get { on -> if (on == true && asleep && goScreenOff) { Log.i(TAG, "Go switched on with its button"); wakeNow(); render() } }
             }
-            if (System.currentTimeMillis() - lastTouch > 25_000 && blackout.visibility != View.VISIBLE) showPanel(false)
+            // what the Go's USB chip and display are doing, checked now and then in case a broadcast was missed
+            if (SystemClock.elapsedRealtime() - goReconcileAt > 5_000) {
+                goReconcileAt = SystemClock.elapsedRealtime()
+                goWatch.usb(goPower.present, goReconcileAt)
+                goWatch.display(ExternalDisplays.findLookingGlassDisplay(this@LoopActivity) != null, goReconcileAt)
+            }
+            driveGoWatch()
+            val noticeLit = goWatch.notice != null && SystemClock.elapsedRealtime() - noticeSince < 5 * 60_000
+            if (System.currentTimeMillis() - lastTouch > 25_000 && blackout.visibility != View.VISIBLE && !noticeLit) showPanel(false)
             val nowE = SystemClock.elapsedRealtime()
             if (heat.tick(nowE)) heatChanged()
             // the battery broadcast comes when something in it changes; a read now and then keeps the confirmations moving
@@ -531,7 +577,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     }
 
     // ------------------------------------------------------------------ Go display
-    private fun refreshPresentation() {
+    private fun refreshPresentation(force: Boolean = false) {
         val display = ExternalDisplays.findLookingGlassDisplay(this)
         val cal = calibration
         if (display == null || cal == null) {
@@ -540,7 +586,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             return
         }
         val p = presentation
-        if (p != null && p.isShowing && p.display.displayId == display.displayId) return
+        if (p != null && p.isShowing && p.display.displayId == display.displayId && !force) return
         p?.dismiss()
         presentation = HologramPresentation(this, display, cal, null).also {
             it.look = lookNow()
@@ -559,6 +605,82 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         playing = false
         Log.i(TAG, "Go display ${display.displayId} ${display.name}")
         if (prefs.sleepScreenOff) { goPower.askAccess(); syncGoScreen() }
+    }
+
+    // ------------------------------------------------------------------ the Go dropping out
+    private val goReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                UsbManager.ACTION_USB_DEVICE_ATTACHED, UsbManager.ACTION_USB_DEVICE_DETACHED ->
+                    if (goPower.isGo(usbDeviceOf(i))) goWatch.usb(i.action == UsbManager.ACTION_USB_DEVICE_ATTACHED, SystemClock.elapsedRealtime())
+                else -> goWatch.locked = phoneLocked()           // unlocked, screen on or off
+            }
+            driveGoWatch()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun usbDeviceOf(i: Intent): UsbDevice? =
+        if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java) else i.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+
+    /** The phone is locked (a locked phone does not bring the Go's picture back). */
+    private fun phoneLocked(): Boolean {
+        val km = getSystemService(KeyguardManager::class.java) ?: return false
+        return km.isKeyguardLocked || km.isDeviceLocked
+    }
+
+    /** Android 13 and newer ask before a note can be put on the lock screen; asked once, a while after the start. */
+    private fun askNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || prefs.askedNotifications) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        prefs.askedNotifications = true
+        main.postDelayed({ if (!isDestroyed) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 41) }, 6_000)
+    }
+
+    /** Lets [goWatch] look at what is going on and does what it asks, one step at a time. */
+    private fun driveGoWatch() {
+        if (!::goWatch.isInitialized) return
+        val now = SystemClock.elapsedRealtime()
+        goWatch.asleep(asleep && !recoverySleeping, now)
+        goWatch.wakeUsesPower = prefs.sleepScreenOff
+        goWatch.heatOk = heat.level <= HeatGuard.Level.WARM
+        if (goWatch.pending) { goWatch.locked = phoneLocked(); goWatch.access = goPower.hasAccess }
+        val step = goWatch.next(now)
+        if (step !is GoWatch.Step.None) runGoStep(step)
+        showGoNotice()
+    }
+
+    private fun runGoStep(step: GoWatch.Step) {
+        when (step) {
+            GoWatch.Step.None -> {}
+            GoWatch.Step.AskDisplay -> { Log.i(TAG, "Go lost its picture: asking for the display again"); refreshPresentation(force = true) }
+            GoWatch.Step.CheckPower -> {
+                Log.i(TAG, "Go display gone, USB still there: reading its power")
+                goPower.get { on -> Log.i(TAG, "Go power reads ${on ?: "no answer"}"); goWatch.power(on, SystemClock.elapsedRealtime()); driveGoWatch() }
+            }
+            // the same as the Sleep now and Wake up buttons, without their manual override and schedule changes
+            GoWatch.Step.SleepNow -> { Log.i(TAG, "Go lost its picture: sleep"); recoverySleeping = true; setAsleep(true); render() }
+            GoWatch.Step.WakeNow -> {
+                Log.i(TAG, "Go lost its picture: wake")
+                recoverySleeping = false; setAsleep(SleepSchedule.asleep(prefs.sleep)); render()
+            }
+            is GoWatch.Step.Power -> {
+                Log.i(TAG, "Go lost its picture: screen ${if (step.on) "on" else "off"}")
+                goPower.set(step.on, tries = 1) { st -> goWatch.power(st, SystemClock.elapsedRealtime()); driveGoWatch() }
+            }
+        }
+    }
+
+    private fun showGoNotice() {
+        val n = goWatch.notice
+        if (n === shownNotice) return
+        shownNotice = n
+        if (n == null) { goNotice.cancel(); Log.i(TAG, "Go watch: no notice"); render(); return }
+        Log.i(TAG, "Go watch notice: ${n.text}")
+        noticeSince = SystemClock.elapsedRealtime()
+        lastTouch = System.currentTimeMillis(); showPanel(true)       // the phone's screen shows it
+        goNotice.show(n.text)
+        render()
     }
 
     // ------------------------------------------------------------------ playback
@@ -1023,6 +1145,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             heatLineView.visibility = if (line != null) View.VISIBLE else View.GONE
         }
         heatBtn.setOnClickListener { keepCool = !prefs.keepCool }
+        findViewById<MaterialButton>(R.id.goNoticeBtn).setOnClickListener { goPower.askAccess(force = true) }
         refreshHeatUi()
         // lens correction, for a magnifying lens in front of the Go (this phone only)
         val lensAlign = findViewById<Slider>(R.id.lensAlignSlider)
@@ -1309,6 +1432,9 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             syncOkAt > 0 -> "Linked to ${prefs.pcBase}. Last good check ${ago(syncOkAt)}."
             else -> "Linked to ${prefs.pcBase}."
         }
+        val gn = if (::goWatch.isInitialized) goWatch.notice else null
+        findViewById<TextView>(R.id.goNoticeText).apply { text = gn?.text ?: ""; visibility = if (gn != null) View.VISIBLE else View.GONE }
+        findViewById<View>(R.id.goNoticeBtn).visibility = if (gn?.needsAccess == true) View.VISIBLE else View.GONE
         findViewById<View>(R.id.pcForm).visibility = if (!linked || showPcForm) View.VISIBLE else View.GONE
         findViewById<View>(R.id.changePcBtn).visibility = if (linked && !showPcForm) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.sleepStatus).text = when {

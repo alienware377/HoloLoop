@@ -39,6 +39,10 @@ class LoopPrefs(context: Context) {
     var keepCool: Boolean
         get() = p.getBoolean("keepCool", true)
         set(v) = p.edit().putBoolean("keepCool", v).apply()
+    /** The notification permission was asked once (Android 13 and newer); not asked again. */
+    var askedNotifications: Boolean
+        get() = p.getBoolean("askedNotifications", false)
+        set(v) = p.edit().putBoolean("askedNotifications", v).apply()
     /** Cool mode: show at most [coolFps] video frames a second, so the phone runs cooler. */
     var coolMode: Boolean
         get() = p.getBoolean("coolMode", false)
