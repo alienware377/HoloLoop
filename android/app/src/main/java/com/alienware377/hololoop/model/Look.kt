@@ -20,9 +20,9 @@ data class Look(
     /** The same where something moves (the edge against the background). 0 off, 1 light, 2 strong. */
     val steadyMove: Int = 1,
     /** Smoother surfaces: a finer last step where the 3D finds each point's depth (edge modes 1-3). */
-    val smoothSurfaces: Boolean = true,
+    val smoothSurfaces: Boolean = false,
     /** Thicker outlines: near things' depth grows this many pixels sideways, so a person's rim moves with them. 0 off. */
-    val outline: Int = 3,
+    val outline: Int = 0,
     /** Focus on the person: 0..100 % of the way from [focus] alone to keeping the main person on the glass. */
     val followPerson: Int = 100,
     /** Depth curve: remaps the depth before it is drawn. Off keeps the dots (see [DepthCurve]). */
