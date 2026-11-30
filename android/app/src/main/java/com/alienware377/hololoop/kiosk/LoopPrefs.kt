@@ -108,6 +108,15 @@ class LoopPrefs(context: Context) {
     fun resumeAt(key: String): Long = p.getLong("resume_$key", 0)
     fun setResume(key: String, ms: Long) { p.edit().putLong("resume_$key", ms).apply() }
 
+    /** Where the video on now was, for every video: a restart puts it back there. "" = none. */
+    var spotKey: String
+        get() = p.getString("spotKey", "") ?: ""
+        set(v) = p.edit().putString("spotKey", v).apply()
+    var spotMs: Long
+        get() = p.getLong("spotMs", 0)
+        set(v) = p.edit().putLong("spotMs", v).apply()
+    fun setSpot(key: String, ms: Long) { p.edit().putString("spotKey", key).putLong("spotMs", ms).apply() }
+
     /** The playlist as last synced (JSON array of LoopItem). */
     var playlistJson: String
         get() = p.getString("playlist", "[]") ?: "[]"

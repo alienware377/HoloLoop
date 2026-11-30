@@ -78,6 +78,12 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     private var durMs = 0L
     private var lastResumeSave = 0L
     private val errors = HashMap<String, Int>()
+    private val playErrors = PlayRules.Errors()
+    private var retryRun: Runnable? = null
+    /** Where the video on now is (key, ms), kept for every video so a drop or a sleep can put it back there. */
+    private var spot: Pair<String, Long>? = null
+    /** When the Go's display last came or went (elapsed realtime); errors right around it are not the video's fault. */
+    private var displayEventAt = 0L
     private val history = ArrayDeque<String>()      // keys in the order they played (for shuffle and Back)
     private var stillRunnable: Runnable? = null
     private lateinit var goPower: GoPower
@@ -143,7 +149,8 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         val store = prefs
         SleepSchedule.onOverride = { store.sleepOverride = it }
         asleep = SleepSchedule.asleep(prefs.sleep)
-        displayListener = ExternalDisplays.registerListener(this) { main.post { refreshPresentation() } }
+        spot = prefs.spotKey.takeIf { it.isNotEmpty() }?.let { it to prefs.spotMs }
+        displayListener = ExternalDisplays.registerListener(this) { main.post { displayEventAt = SystemClock.elapsedRealtime(); refreshPresentation() } }
         refreshPresentation()
         startMediaSession()
         main.post(ticker)
@@ -420,7 +427,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     private fun goPlayPause() {
         when {
             asleep -> wakeNow()
-            !playing -> playNext()
+            !playing -> resumeOrNext()
             else -> { paused = !paused; presentation?.setPaused(paused) }
         }
         render()
@@ -468,7 +475,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             }
             if (System.currentTimeMillis() - lastTouch > 25_000 && blackout.visibility != View.VISIBLE) showPanel(false)
             if (!syncing && System.currentTimeMillis() - lastSyncAt > 10 * 60_000) syncNow()
-            if (!playing && !asleep && presentation != null && items.isNotEmpty()) playNext()
+            if (!playing && !asleep && presentation != null && items.isNotEmpty()) resumeOrNext()
             render()
             main.postDelayed(this, 1000)
         }
@@ -479,6 +486,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         val display = ExternalDisplays.findLookingGlassDisplay(this)
         val cal = calibration
         if (display == null || cal == null) {
+            if (presentation != null) Log.i(TAG, "Go display gone, ${current?.name ?: "nothing"} stays the current video")
             presentation?.dismiss(); presentation = null; goMenu = null; playing = false
             return
         }
@@ -504,48 +512,70 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     }
 
     // ------------------------------------------------------------------ playback
-    private fun hologramFor(it: LoopItem, file: File): HologramItem {
+    private fun hologramFor(it: LoopItem, file: File, startAt: Long): HologramItem {
         val kind = when {
             it.kind == "quilt" && it.still -> HologramKind.QUILT_IMAGE
             it.kind == "quilt" -> HologramKind.QUILT_VIDEO
             it.still -> HologramKind.RGBD_IMAGE
             else -> HologramKind.RGBD_VIDEO
         }
-        val long = it.duration >= 10 * 60
         return HologramItem(
             uri = Uri.fromFile(file), displayName = it.name, kind = kind,
             cols = if (it.cols > 0) it.cols else 11, rows = if (it.rows > 0) it.rows else 6,
             viewAspect = if (it.aspect > 0) it.aspect else 0.5625f,
             depthLoc = it.depthLoc, loop = false,
-            startAtMs = if (long) prefs.resumeAt(it.key) else 0,
+            startAtMs = startAt,
             volume = if (prefs.muted) 0f else prefs.volume,
             videoW = it.width, videoH = it.height, id = it.key,
             framing = com.alienware377.hololoop.model.Framing.parse(it.framingJson), frameMode = it.frame,
         )
     }
 
-    private fun play(it: LoopItem?) {
+    /**
+     * Starts [it] on the Go. [resume]: it is the video that was on before the picture went away, the phone
+     * slept or it failed, so it carries on from where it was (see [PlayRules.startAt]).
+     */
+    private fun play(it: LoopItem?, resume: Boolean = false) {
         stillRunnable?.let { r -> main.removeCallbacks(r) }; stillRunnable = null
+        retryRun?.let { r -> main.removeCallbacks(r) }; retryRun = null
         val p = presentation
         if (it == null || p == null || asleep) { playing = false; current = it ?: current; p?.updateItem(null); return }
         val f = pc.localFile(it)
         if (!f.exists()) { playing = false; return }
-        current = it; playing = true; paused = false; posMs = 0; durMs = (it.duration * 1000).toLong()
+        val back = resume && spot?.first == it.key
+        val startAt = PlayRules.startAt((it.duration * 1000).toLong(), prefs.resumeAt(it.key), if (back) spot!!.second else 0L, back)
+        current = it; playing = true; paused = false; posMs = startAt; durMs = (it.duration * 1000).toLong()
+        if (!back) spot = it.key to startAt         // a put-back keeps the spot it came from: repeated drops do not wind it back
         if (history.lastOrNull() != it.key) { history.addLast(it.key); while (history.size > 200) history.removeFirst() }
         prefs.currentKey = it.key
         p.look = prefs.look
-        p.updateItem(hologramFor(it, f))
+        p.updateItem(hologramFor(it, f, startAt))
         if (it.still) {
-            stillRunnable = Runnable { if (current?.key == it.key) playNext() }.also { r -> main.postDelayed(r, 20_000) }
+            // not while the Go has no picture: the still is put back and gets its time then
+            stillRunnable = Runnable { if (current?.key == it.key && playing && presentation != null && !asleep) playNext() }
+                .also { r -> main.postDelayed(r, 20_000) }
         }
-        Log.i(TAG, "play ${it.name} framing=${it.framingJson?.length ?: 0} chars, frame=${it.frame}")
+        Log.i(TAG, "play ${it.name}${if (startAt > 0) " from ${startAt / 1000} s" else ""} framing=${it.framingJson?.length ?: 0} chars, frame=${it.frame}")
+    }
+
+    /**
+     * The Go has no video running: the one that was on comes back on at its spot, if it still can play.
+     * Only when there was none (or it can't play any more) does the next one start.
+     */
+    private fun resumeOrNext() {
+        val back = PlayRules.comeBack(current?.key, items.map { it.key }) { k -> errors[k] ?: 0 }
+            ?.let { k -> items.firstOrNull { it.key == k } }
+        if (back != null && pc.localFile(back).exists()) {
+            Log.i(TAG, "putting ${back.name} back on at ${(spot?.takeIf { it.first == back.key }?.second ?: 0) / 1000} s")
+            play(back, resume = true)
+        } else playNext()
     }
 
     private fun playNext() {
         if (items.isEmpty()) { play(null); return }
         val cur = current
         // after a restart (or a video picked before the Go was plugged in), that one comes first, shuffled or not
-        if (cur == null) items.firstOrNull { it.key == prefs.currentKey && (errors[it.key] ?: 0) < 3 }?.let { play(it); return }
+        if (cur == null) items.firstOrNull { it.key == prefs.currentKey && (errors[it.key] ?: 0) < 3 }?.let { play(it, resume = true); return }
         val idx = if (cur == null) -1 else items.indexOfFirst { it.key == cur.key }
         if (prefs.shuffle && items.size > 1) {
             // shuffled: anything not played lately (last half of the list), never the same one twice in a row
@@ -596,8 +626,9 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         syncGoScreen()
         if (v) { stillRunnable?.let { main.removeCallbacks(it) }; playing = false; presentation?.updateItem(null) }
         else {
+            // the video that was on carries on where it was, whatever its length
             val cur = current?.let { c -> items.firstOrNull { it.key == c.key } }
-            if (cur != null) play(cur) else playNext()
+            if (cur != null) play(cur, resume = true) else playNext()
         }
     }
 
@@ -605,19 +636,48 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     override fun onStarted(itemId: String?, durationMs: Long) { if (durationMs > 0) durMs = durationMs; itemId?.let { errors.remove(it) } }
     override fun onEnded(itemId: String?) {
         if (itemId != current?.key) return
+        // an "ended" that came well before the end is a cut-short file: treat it as an error, not as a skip
+        if (!PlayRules.isRealEnd(posMs, durMs)) { failed(itemId, "ended at ${posMs / 1000} s of ${durMs / 1000} s"); return }
         itemId?.let { prefs.setResume(it, 0) }
+        spot = null; prefs.setSpot("", 0)
         playNext()
     }
     override fun onError(itemId: String?, message: String) {
         Log.w(TAG, "play error $itemId: $message")
-        if (itemId != null) errors[itemId] = (errors[itemId] ?: 0) + 1
-        main.postDelayed({ if (current?.key == itemId) playNext() }, 1500)
+        if (itemId == null || itemId != current?.key) return
+        // errors right around the Go's picture going away or coming back are the picture's, not the video's
+        val gap = presentation == null || SystemClock.elapsedRealtime() - displayEventAt < GAP_GRACE_MS
+        if (gap) { Log.i(TAG, "play error while the Go's picture changed: not counted, the video is put back"); retryLater(itemId, 1); return }
+        failed(itemId, message)
     }
+
+    /** The video [key] failed: try it again where it was, and only when it keeps failing move on. */
+    private fun failed(key: String?, why: String) {
+        if (key == null) return
+        val n = playErrors.add(key, System.currentTimeMillis())
+        if (!playErrors.gaveUp(n)) { Log.i(TAG, "will try $key again ($n of ${PlayRules.MAX_ERRORS}): $why"); retryLater(key, n); return }
+        Log.w(TAG, "giving up on $key: $why")
+        playErrors.clear(key); errors[key] = PlayRules.MAX_ERRORS
+        main.postDelayed({ if (current?.key == key) playNext() }, 1500)
+    }
+
+    private fun retryLater(key: String, n: Int) {
+        retryRun?.let { main.removeCallbacks(it) }
+        // with no Go picture to play on, the ticker puts the video back when there is one
+        val r = Runnable { retryRun = null; if (current?.key == key && presentation != null && !asleep) current?.let { play(it, resume = true) } }
+        retryRun = r
+        main.postDelayed(r, PlayRules.retryDelay(n))
+    }
+
     override fun onPosition(itemId: String?, positionMs: Long, durationMs: Long) {
         posMs = positionMs; if (durationMs > 0) durMs = durationMs
+        if (itemId == null || itemId != current?.key) return
+        spot = itemId to positionMs
         val now = System.currentTimeMillis()
-        if (itemId != null && durMs >= 10 * 60_000 && now - lastResumeSave > 10_000) {
-            lastResumeSave = now; prefs.setResume(itemId, (positionMs - 5000).coerceAtLeast(0))
+        if (now - lastResumeSave > 10_000) {
+            lastResumeSave = now
+            prefs.setSpot(itemId, positionMs)
+            if (durMs >= PlayRules.LONG_MS) prefs.setResume(itemId, (positionMs - 5000).coerceAtLeast(0))
         }
     }
 
@@ -1059,7 +1119,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
 
     private fun pick(it: LoopItem) {
         closePicker()
-        errors.remove(it.key)
+        errors.remove(it.key); playErrors.clear(it.key)
         if (presentation == null) {
             // no Go yet: this one plays first once it is plugged in
             current = null; prefs.currentKey = it.key
@@ -1211,5 +1271,6 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     }
 
     companion object { private const val TAG = "HoloLoop"; private const val HOLD_MS = 500L
-        private const val DOUBLE_PRESS_MS = 350L; private const val MENU_TIMEOUT_MS = 30_000L }
+        private const val DOUBLE_PRESS_MS = 350L; private const val MENU_TIMEOUT_MS = 30_000L
+        private const val GAP_GRACE_MS = 5_000L }
 }
