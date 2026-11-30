@@ -83,13 +83,30 @@ class PcLink(private val context: Context, private val prefs: LoopPrefs) {
 
     /** The finished file wherever it is, else the place it would be downloaded to. */
     fun localFile(it: LoopItem): File {
-        val name = safe(it.key) + "_" + safe(it.file)
-        for (d in dirs()) File(d, name).let { f -> if (f.exists() && (it.size <= 0 || f.length() == it.size)) return f }
+        val name = fileName(it)
+        for (d in dirs()) for (n in setOf(name, dottedName(it)))
+            File(d, n).let { f -> if (f.exists() && (it.size <= 0 || f.length() == it.size)) return f }
         return File(downloadDir() ?: phoneDir, name)
     }
     /** Downloaded completely: there and the size the PC says (a kept old file of the same name is not ready). */
     fun isReady(it: LoopItem) = localFile(it).let { f -> f.exists() && (it.size <= 0 || f.length() == it.size) }
     private fun safe(s: String) = s.replace(Regex("[^A-Za-z0-9._-]"), "_").take(90)
+
+    /** The file name of [it]'s video. Never ends in a dot: an exFAT drive drops it. */
+    private fun fileName(it: LoopItem) = dottedName(it).trimEnd('.')
+
+    /** The name older versions used: cut at 90 letters, which can leave a dot at the end. */
+    private fun dottedName(it: LoopItem) = safe(it.key) + "_" + safe(it.file)
+
+    /**
+     * The file name [n] as it would be without the dots an older app left at the end of the cut video name [mine].
+     * (An exFAT drive drops a dot at the end of a name, so such a file never had the name it was looked for under.)
+     */
+    private fun undotted(n: String, mine: String): String {
+        if (!n.startsWith(mine)) return n
+        val rest = n.substring(mine.length)
+        return if (rest.all { it == '.' }) mine else if (rest.startsWith("..")) mine + "." + rest.trimStart('.') else n
+    }
 
     class HttpError(val code: Int, msg: String) : Exception(msg)
     /** No room, no drive, or a drive that can't hold the file; the message is for people. */
@@ -267,10 +284,10 @@ class PcLink(private val context: Context, private val prefs: LoopPrefs) {
         var freed = 0L
         val files = dir.listFiles() ?: return 0
         for (it in items) {
-            val mine = safe(it.key) + "_" + safe(it.file)
+            val mine = fileName(it)
             val prefix = safe(it.key) + "_"
             for (f in files) {
-                val n = f.name
+                val n = undotted(f.name, mine)
                 if (!n.startsWith(prefix)) continue
                 // long names are cut short, so a copy can land on the very name of the file it replaces:
                 // then the size tells them apart
@@ -291,14 +308,14 @@ class PcLink(private val context: Context, private val prefs: LoopPrefs) {
     fun prune(keep: List<LoopItem>) = dirs().forEach { prune(it, keep) }
 
     private fun prune(dir: File, keep: List<LoopItem>) {
-        val names = keep.map { safe(it.key) + "_" + safe(it.file) }.toSet()
+        val names = keep.map { fileName(it) }.toSet()
         val book = File(dir, ".dropped.json")
         val since = runCatching { org.json.JSONObject(book.readText()) }.getOrDefault(org.json.JSONObject())
         val now = System.currentTimeMillis()
         val next = org.json.JSONObject()
         dir.listFiles()?.forEach { f ->
             if (f.name.startsWith(".")) return@forEach
-            if (f.name.removeSuffix(".for").removeSuffix(".part") in names) return@forEach
+            if (f.name.removeSuffix(".for").removeSuffix(".part").trimEnd('.') in names) return@forEach
             val t = since.optLong(f.name, now).coerceAtMost(now)
             if (now - t > PRUNE_AFTER_MS) f.delete() else next.put(f.name, t)
         }
