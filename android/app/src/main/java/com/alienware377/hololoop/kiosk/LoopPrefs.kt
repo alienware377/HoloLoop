@@ -35,6 +35,10 @@ class LoopPrefs(context: Context) {
     var autoStart: Boolean
         get() = p.getBoolean("autoStart", false)
         set(v) = p.edit().putBoolean("autoStart", v).apply()
+    /** Keep the phone cool: hold back downloads, and slow the Go down, while the phone is warm (see [HeatGuard]). */
+    var keepCool: Boolean
+        get() = p.getBoolean("keepCool", true)
+        set(v) = p.edit().putBoolean("keepCool", v).apply()
     /** Cool mode: show at most [coolFps] video frames a second, so the phone runs cooler. */
     var coolMode: Boolean
         get() = p.getBoolean("coolMode", false)

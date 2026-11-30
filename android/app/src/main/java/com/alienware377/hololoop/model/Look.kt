@@ -30,7 +30,20 @@ data class Look(
     /** The curve's nine dots, 0..1000 per mille of depth at inputs 0, 12.5 ... 100 %. */
     val depthCurve: List<Int> = DepthCurve.IDENTITY,
 ) {
+    /**
+     * The same look with the costliest drawing eased, for a phone that has to cool down: fewer steps when
+     * finding depth, no extra smoothing step, and the slow "best quality" edges one mode down. Never raises anything.
+     */
+    fun lighter(): Look = copy(
+        iterations = minOf(iterations, LIGHT_ITERATIONS),
+        smoothSurfaces = false,
+        edgeFix = if (edgeFix > LIGHT_EDGE_MAX) LIGHT_EDGE_MAX else edgeFix,
+    )
+
     companion object {
+        /** The "Light" smoothness step count, and the highest edge mode that is not the slow one. */
+        const val LIGHT_ITERATIONS = 8
+        const val LIGHT_EDGE_MAX = 3
         val OUTLINE_MODES = listOf(0 to "Off", 2 to "Light", 3 to "Normal", 5 to "Strong")
         val FOLLOW_MODES = listOf(0 to "Off", 50 to "Half", 100 to "Full")
         /** Names for [edgeFix], in order. */

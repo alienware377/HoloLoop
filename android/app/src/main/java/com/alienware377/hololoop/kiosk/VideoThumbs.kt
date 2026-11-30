@@ -26,6 +26,9 @@ class VideoThumbs(private val dir: File, private val pc: PcLink) {
     private val pending = HashSet<String>()
     private val failed = HashSet<String>()     // no picture could be made: don't keep trying
 
+    /** True while the phone has to cool: no new picture is started (the ones made already still show). */
+    @Volatile var hold: () -> Boolean = { false }
+
     init { dir.mkdirs() }
 
     private fun fileFor(it: LoopItem) = File(dir, it.key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(90) + ".jpg")
@@ -33,6 +36,7 @@ class VideoThumbs(private val dir: File, private val pc: PcLink) {
     /** The picture if it is ready; otherwise null, and [done] runs on the main thread once one was made. */
     fun get(it: LoopItem, done: () -> Unit): Bitmap? {
         mem.get(it.key)?.let { return it }
+        if (hold()) return null
         if (it.key in failed || !pending.add(it.key)) return null
         worker.execute {
             val bmp = runCatching { load(it) }.onFailure { e -> Log.w("HoloLoop", "thumb ${it.name}: ${e.message}") }.getOrNull()

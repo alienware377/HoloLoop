@@ -84,6 +84,15 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     private var spot: Pair<String, Long>? = null
     /** When the Go's display last came or went (elapsed realtime); errors right around it are not the video's fault. */
     private var displayEventAt = 0L
+
+    // the phone's heat (see HeatGuard)
+    private val heat = HeatGuard()
+    private lateinit var heatMonitor: HeatMonitor
+    /** The sync thread reads this: downloads and other background work wait while the phone cools. */
+    @Volatile private var heatHeld = false
+    private var syncHeld = false             // a sync was stopped or not started because of the heat
+    private var heatPollAt = 0L
+    private var heatLogAt = 0L
     private val history = ArrayDeque<String>()      // keys in the order they played (for shuffle and Back)
     private var stillRunnable: Runnable? = null
     private lateinit var goPower: GoPower
@@ -137,7 +146,8 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         prefs = LoopPrefs(this)
         prefs.migrate()
         pc = PcLink(this, prefs)
-        thumbs = VideoThumbs(File(cacheDir, "thumbs"), pc)
+        thumbs = VideoThumbs(File(cacheDir, "thumbs"), pc).also { it.hold = { heatHeld } }
+        heat.enabled = prefs.keepCool
         fxNow = FxState.fromJson(prefs.fxJson)
         calibration = CalibrationStore.load(this)
         items = LoopItem.listFrom(prefs.playlistJson).filter { pc.isReady(it) }
@@ -153,6 +163,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         displayListener = ExternalDisplays.registerListener(this) { main.post { displayEventAt = SystemClock.elapsedRealtime(); refreshPresentation() } }
         refreshPresentation()
         startMediaSession()
+        heatMonitor = HeatMonitor(this) { now, t, s -> if (heat.feed(now, t, s)) heatChanged() }.also { it.start() }
         main.post(ticker)
         main.postDelayed({ syncNow() }, 1500)
     }
@@ -210,6 +221,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         runCatching { unregisterReceiver(driveReceiver) }
         mediaSession?.release(); mediaSession = null
         goPower.release()
+        heatMonitor.stop()
         displayListener?.let { ExternalDisplays.manager(this).unregisterDisplayListener(it) }
         presentation?.dismiss(); presentation = null
         super.onDestroy()
@@ -308,7 +320,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         if (s == fx) { goMenu?.refresh(); return }
         fxNow = s
         prefs.fxJson = s.toJson()
-        presentation?.fx = s
+        presentation?.fx = fxFor(s)
         goMenu?.refresh()
         fxPanel?.refresh()
         fxButtonText()
@@ -343,6 +355,12 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     override var coolFps: Int
         get() = prefs.coolFps
         set(v) { prefs.coolFps = v; applyCool(); refreshCool() }
+    override var keepCool: Boolean
+        get() = prefs.keepCool
+        set(v) { prefs.keepCool = v; heat.enabled = v; heatChanged() }
+    override val heatLine: String? get() = if (prefs.keepCool) HeatGuard.line(heat.level, heat.tempC10, short = true) else null
+    override val coolingFps: Int? get() = if (heat.cooling && (!prefs.coolMode || prefs.coolFps > HEAT_FPS)) HEAT_FPS else null
+    override val phoneTemp: String? get() = HeatGuard.degrees(heat.tempC10)
     override var shuffle: Boolean
         get() = prefs.shuffle
         set(v) { prefs.shuffle = v; render() }
@@ -362,7 +380,30 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
 
     private var refreshCool: () -> Unit = {}
     private var refreshSound: () -> Unit = {}
-    private fun applyCool() { presentation?.fpsCap = if (prefs.coolMode) prefs.coolFps else 0 }
+    private fun applyCool() { presentation?.fpsCap = fpsNow() }
+    /** How often the Go is drawn: the lowest rate while the phone is hot, else what cool mode says (0 = every frame). */
+    private fun fpsNow() = if (heat.cooling) HEAT_FPS else if (prefs.coolMode) prefs.coolFps else 0
+    /** The saved look, lightened while the phone is hot (the saved one is never touched). */
+    private fun lookNow() = if (heat.cooling) prefs.look.lighter() else prefs.look
+    private fun fxFor(s: FxState) = if (heat.cooling) s.calmed() else s
+    private var refreshHeatUi: () -> Unit = {}
+
+    /** The heat level changed (or the guard was switched): everything that depends on it follows, and the saved settings stay as they are. */
+    private fun heatChanged() {
+        heatHeld = heat.holdsWork
+        Log.i(TAG, "heat ${heat.level}: battery ${HeatGuard.degrees(heat.tempC10) ?: "?"}, thermal status ${heat.status ?: "?"}" +
+            (if (heat.cooling) ", Go at $HEAT_FPS fps with lighter drawing" else "") + (if (heat.pausesVideo) ", video paused" else ""))
+        applyCool()
+        presentation?.look = lookNow()
+        presentation?.fx = fxFor(fx)
+        presentation?.setPaused(paused || heat.pausesVideo)
+        goMenu?.banner(heatBanner())
+        refreshCool(); refreshHeatUi(); goMenu?.refresh()
+        if (!heatHeld && ::picker.isInitialized && picker.visibility == View.VISIBLE) pickerAdapter.notifyDataSetChanged()
+        render()
+    }
+
+    private fun heatBanner() = if (heat.pausesVideo) "The phone is too hot. Paused until it cools." else null
     /** Alignment step: one hundredth of a percent of the lens pitch. */
     private fun lensPitchOf(align: Int) = 1f + align * 0.0001f
     private fun applyLens() {
@@ -370,7 +411,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     }
     override fun setOwnLook(on: Boolean) {
         if (on && !prefs.useLocalLook) prefs.localLook = prefs.pcLook
-        prefs.useLocalLook = on; presentation?.look = prefs.look; refreshLookUi(); goMenu?.refresh()
+        prefs.useLocalLook = on; presentation?.look = lookNow(); refreshLookUi(); goMenu?.refresh()
     }
 
     override fun touched() { main.removeCallbacks(menuTimeout); main.postDelayed(menuTimeout, MENU_TIMEOUT_MS) }
@@ -428,7 +469,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         when {
             asleep -> wakeNow()
             !playing -> resumeOrNext()
-            else -> { paused = !paused; presentation?.setPaused(paused) }
+            else -> { paused = !paused; presentation?.setPaused(paused || heat.pausesVideo) }
         }
         render()
     }
@@ -474,7 +515,15 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
                 goPower.get { on -> if (on == true && asleep && goScreenOff) { Log.i(TAG, "Go switched on with its button"); wakeNow(); render() } }
             }
             if (System.currentTimeMillis() - lastTouch > 25_000 && blackout.visibility != View.VISIBLE) showPanel(false)
-            if (!syncing && System.currentTimeMillis() - lastSyncAt > 10 * 60_000) syncNow()
+            val nowE = SystemClock.elapsedRealtime()
+            if (heat.tick(nowE)) heatChanged()
+            // the battery broadcast comes when something in it changes; a read now and then keeps the confirmations moving
+            if (nowE - heatPollAt > 15_000) { heatPollAt = nowE; heatMonitor.poll(); refreshHeatUi() }
+            if (nowE - heatLogAt > 300_000) {
+                heatLogAt = nowE
+                Log.i(TAG, "heat ${heat.level}: battery ${HeatGuard.degrees(heat.tempC10) ?: "?"}, thermal status ${heat.status ?: "?"}, headroom ${heatMonitor.headroom()?.let { "%.2f".format(it) } ?: "?"}")
+            }
+            if (!syncing && (System.currentTimeMillis() - lastSyncAt > 10 * 60_000 || (syncHeld && !heatHeld))) syncNow()
             if (!playing && !asleep && presentation != null && items.isNotEmpty()) resumeOrNext()
             render()
             main.postDelayed(this, 1000)
@@ -494,15 +543,16 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         if (p != null && p.isShowing && p.display.displayId == display.displayId) return
         p?.dismiss()
         presentation = HologramPresentation(this, display, cal, null).also {
-            it.look = prefs.look
-            it.fpsCap = if (prefs.coolMode) prefs.coolFps else 0
+            it.look = lookNow()
+            it.fpsCap = fpsNow()
             it.lensPitch = lensPitchOf(prefs.lensAlign); it.lensDepth = prefs.lensBoost / 100f; it.lensFlip = prefs.lensFlip
             it.events = this
             it.keys = ::goKey
-            it.fx = fx
+            it.fx = fxFor(fx)
             val menu = GoMenu(it.context, this)
             it.overlay = menu
             goMenu = menu
+            menu.banner(heatBanner())
             it.setOnDismissListener { _ -> if (presentation === it) { presentation = null; goMenu = null; playing = false; main.post { refreshPresentation() } } }
             runCatching { it.show() }.onFailure { e -> Log.w(TAG, "presentation failed", e) }
         }
@@ -548,7 +598,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         if (!back) spot = it.key to startAt         // a put-back keeps the spot it came from: repeated drops do not wind it back
         if (history.lastOrNull() != it.key) { history.addLast(it.key); while (history.size > 200) history.removeFirst() }
         prefs.currentKey = it.key
-        p.look = prefs.look
+        p.look = lookNow()
         p.updateItem(hologramFor(it, f, startAt))
         if (it.still) {
             // not while the Go has no picture: the still is put back and gets its time then
@@ -633,7 +683,10 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     }
 
     // PlaybackEvents (main thread)
-    override fun onStarted(itemId: String?, durationMs: Long) { if (durationMs > 0) durMs = durationMs; itemId?.let { errors.remove(it) } }
+    override fun onStarted(itemId: String?, durationMs: Long) {
+        if (durationMs > 0) durMs = durationMs; itemId?.let { errors.remove(it) }
+        if (heat.pausesVideo) presentation?.setPaused(true)       // a video that starts while the phone is too hot waits
+    }
     override fun onEnded(itemId: String?) {
         if (itemId != current?.key) return
         // an "ended" that came well before the end is a cut-short file: treat it as an error, not as a skip
@@ -684,6 +737,12 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     // ------------------------------------------------------------------ sync
     private fun syncNow() {
         if (syncing || !isLinked()) { if (!isLinked()) syncText = ""; return }
+        if (heatHeld) {
+            syncHeld = true
+            syncText = "Waiting for the phone to cool down (${HeatGuard.degrees(heat.tempC10) ?: "warm"}). Downloads carry on by themselves."
+            return
+        }
+        syncHeld = false
         syncing = true; lastSyncAt = System.currentTimeMillis()
         syncText = "Checking the PC..."
         thread(name = "hololoop-sync") {
@@ -691,7 +750,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
                 val list = pc.fetchList()
                 list.look?.let { prefs.pcLook = LoopPrefs.lookFrom(it) }
                 list.calibration?.let { raw -> applyPcCalibration(raw) }
-                main.post { presentation?.look = prefs.look; refreshLookUi(); goMenu?.refresh() }
+                main.post { presentation?.look = lookNow(); refreshLookUi(); goMenu?.refresh() }
                 prefs.playlistJson = LoopItem.listJson(list.items)
                 pc.dropReplaced(list.items)
                 main.post { items = list.items.filter { x -> pc.isReady(x) } }
@@ -700,12 +759,13 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
                 var done = 0
                 var noRoom: PcLink.StorageError? = null      // a video that does not fit must not hold back the ones after it
                 for (it in list.items) {
+                    if (heatHeld) throw PcLink.Held()
                     if (it.waitCopy && !pc.isReady(it)) { done++; continue }     // a smaller copy is on its way
                     if (!pc.localFile(it).exists() || pc.localFile(it).length() != it.size) {
                         try {
                             pc.download(it, { have, total ->
                                 syncText = "Getting ${it.name}: ${(have * 100 / total.coerceAtLeast(1))}% (${done + 1} of ${list.items.count { x -> !pc.localFile(x).exists() } + done})"
-                            }, { isDestroyed })
+                            }, { isDestroyed }, { heatHeld })
                         } catch (e: PcLink.StorageError) { if (noRoom == null) noRoom = e }
                     }
                     done++
@@ -720,6 +780,9 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
                 syncText = "Up to date: ${ready.size} video${if (ready.size == 1) "" else "s"}" +
                     (if (coming > 0) ", $coming more once the PC has made smaller copies" else "") + ". Checks again every 10 minutes."
                 syncOkAt = System.currentTimeMillis(); syncErr = null; syncErrCode = 0
+            } catch (e: PcLink.Held) {
+                syncText = "Paused while the phone cools down. Carries on by itself."
+                syncHeld = true
             } catch (e: PcLink.StorageError) {
                 syncText = e.message ?: "Storage problem"
                 syncErr = syncText; syncErrCode = STORAGE_ERR
@@ -909,7 +972,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         fun pushLook(edit: (com.alienware377.hololoop.model.Look) -> com.alienware377.hololoop.model.Look) {
             // touching any 3D control switches to this phone's own settings, starting from the PC's
             if (!prefs.useLocalLook) { prefs.localLook = prefs.pcLook; prefs.useLocalLook = true }
-            prefs.localLook = edit(prefs.localLook); presentation?.look = prefs.look; showLook()
+            prefs.localLook = edit(prefs.localLook); presentation?.look = lookNow(); showLook()
         }
         // 3D edge fixing: each tap moves to the next way of cleaning up edges
         val edgeBtn = findViewById<MaterialButton>(R.id.edgeBtn)
@@ -935,7 +998,8 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         val coolBtn = findViewById<MaterialButton>(R.id.coolBtn)
         val coolFps = findViewById<Slider>(R.id.coolFpsSlider)
         fun showCool() {
-            coolBtn.text = if (prefs.coolMode) "Cool mode: on (up to ${prefs.coolFps} frames a second, runs cooler)" else "Cool mode: off (every video frame)"
+            coolBtn.text = coolingFps?.let { "Cool mode: $it frames a second for now, while the phone cools" }
+                ?: if (prefs.coolMode) "Cool mode: on (up to ${prefs.coolFps} frames a second, runs cooler)" else "Cool mode: off (every video frame)"
             coolFps.value = prefs.coolFps.toFloat()
             coolFps.visibility = if (prefs.coolMode) View.VISIBLE else View.GONE
         }
@@ -943,6 +1007,23 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         coolFps.addOnChangeListener { _, v, fromUser -> if (fromUser) { prefs.coolFps = v.toInt(); applyCool(); showCool(); goMenu?.refresh() } }
         showCool()
         refreshCool = { showCool() }
+        val heatBtn = findViewById<MaterialButton>(R.id.heatBtn)
+        val heatStatus = findViewById<TextView>(R.id.heatStatus)
+        val heatLineView = findViewById<TextView>(R.id.heatLine)
+        refreshHeatUi = {
+            heatBtn.text = "Keep the phone cool: " + if (prefs.keepCool) "on" else "off"
+            val temp = HeatGuard.degrees(heat.tempC10) ?: "unknown"
+            val line = if (prefs.keepCool) HeatGuard.line(heat.level, heat.tempC10) else null
+            heatStatus.text = when {
+                !prefs.keepCool -> "Phone $temp. Not watched: nothing is held back."
+                line != null -> "$line. It carries on when the phone has cooled."
+                else -> "Phone $temp. Fine. Downloads wait when it gets warm, and the Go slows down when it is hot."
+            }
+            heatLineView.text = line ?: ""
+            heatLineView.visibility = if (line != null) View.VISIBLE else View.GONE
+        }
+        heatBtn.setOnClickListener { keepCool = !prefs.keepCool }
+        refreshHeatUi()
         // lens correction, for a magnifying lens in front of the Go (this phone only)
         val lensAlign = findViewById<Slider>(R.id.lensAlignSlider)
         val lensBoost = findViewById<Slider>(R.id.lensBoostSlider)
@@ -964,7 +1045,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         refreshLookUi = { showLook(); showEdge(); showSteady(); showMove(); depthPanel.refresh(); render() }
         localLook.setOnCheckedChangeListener { _, on ->
             if (on && !prefs.useLocalLook) prefs.localLook = prefs.pcLook     // start from what the PC had
-            prefs.useLocalLook = on; presentation?.look = prefs.look; refreshLookUi(); goMenu?.refresh()
+            prefs.useLocalLook = on; presentation?.look = lookNow(); refreshLookUi(); goMenu?.refresh()
         }
         depth.addOnChangeListener { _, v, u -> if (u) pushLook { it.copy(depthiness = v) } }
         focus.addOnChangeListener { _, v, u -> if (u) pushLook { it.copy(focus = v) } }
@@ -1192,6 +1273,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             asleep -> "Asleep"
             !go -> "Waiting for the Go"
             items.isEmpty() -> "Nothing to play yet"
+            heat.pausesVideo -> "Paused: the phone is too hot"
             paused -> "Paused"
             playing -> "Playing on the Go"
             else -> "Starting..."
@@ -1272,5 +1354,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
 
     companion object { private const val TAG = "HoloLoop"; private const val HOLD_MS = 500L
         private const val DOUBLE_PRESS_MS = 350L; private const val MENU_TIMEOUT_MS = 30_000L
-        private const val GAP_GRACE_MS = 5_000L }
+        private const val GAP_GRACE_MS = 5_000L
+        /** The Go's lowest drawing rate (the bottom of cool mode's range), used while the phone is hot. */
+        private const val HEAT_FPS = 12 }
 }

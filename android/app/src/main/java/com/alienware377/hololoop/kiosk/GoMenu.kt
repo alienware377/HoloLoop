@@ -43,6 +43,14 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         /** Cool mode: on or off, and the most video frames a second it shows (12..45). */
         var coolMode: Boolean
         var coolFps: Int
+        /** Keep the phone cool: hold back downloads and slow the Go while the phone is warm. */
+        var keepCool: Boolean
+        /** One short line about the phone's heat while it asks for something, null while all is fine. */
+        val heatLine: String?
+        /** The rate the Go is really drawn at while the phone cools (null while it is the one you set). */
+        val coolingFps: Int?
+        /** The phone's temperature as text, null when unknown. */
+        val phoneTemp: String?
         var shuffle: Boolean
         var soundOn: Boolean
         /** 0..100 */
@@ -140,7 +148,7 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
     private fun mainPage() = Page("Menu") {
         listOf(PageRow("3D settings", { if (host.ownLook) "this phone's" else "from the PC" }, null) { lookPage() },
             PageRow("Filters", { if (host.fx.on) "On" else "Off" }, null) { filtersPage() },
-            PageRow("Cool mode", { if (host.coolMode) "${host.coolFps} fps" else "Off" }, "Shows fewer video frames a second, so the phone runs cooler.") { coolPage() },
+            PageRow("Cool mode", { host.coolingFps?.let { "$it fps (cooling)" } ?: if (host.coolMode) "${host.coolFps} fps" else "Off" }, "Shows fewer video frames a second, so the phone runs cooler.") { coolPage() },
             PageRow("Playback", { if (host.shuffle) "Shuffle" else "In order" }, null) { playbackPage() },
             PageRow("Lens", { if (host.lensAlign == 0 && host.lensBoost == 100 && !host.lensFlip) "Off" else "On" }, "For a magnifying lens in front of the Go.") { lensPage() },
             ValueRow("Menu see-through", "How much of the 3D shows through behind this menu.",
@@ -153,8 +161,11 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         listOf<Row>(
             choiceRow("Cool mode", "Shows fewer video frames a second, so the phone runs cooler. Only videos faster than this skip frames.",
                 listOf("Off", "On"), { if (host.coolMode) 1 else 0 }, { host.coolMode = it == 1 }),
-            ValueRow("Frames a second", "Lower runs cooler, higher moves smoother. Off shows every frame of the video.",
+            ValueRow("Frames a second", (host.coolingFps?.let { "Drawing $it for now, while the phone cools. " } ?: "") +
+                "Lower runs cooler, higher moves smoother. Off shows every frame of the video.",
                 Adjust(12, 45, false, { host.coolFps }, { host.coolFps = it; host.coolMode = true }, { "$it fps" }, step = 1)),
+            choiceRow("Keep the phone cool", "Holds back downloads when the phone is warm, and slows the Go down when it is hot. Your cool mode stays as you set it. Phone now: ${host.phoneTemp ?: "unknown"}.",
+                listOf("Off", "On"), { if (host.keepCool) 1 else 0 }, { host.keepCool = it == 1 }),
         ) + endRows()
     }
 
@@ -342,7 +353,16 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
     fun close() {
         if (stack.isEmpty()) return
         stack.clear(); editing = false
-        visibility = GONE; host.closed()
+        visibility = if (bannerText != null) VISIBLE else GONE; host.closed()
+    }
+
+    private var bannerText: String? = null
+
+    /** A plain message drawn in the middle while the menu is shut (null takes it away). */
+    fun banner(text: String?) {
+        if (text == bannerText) return
+        bannerText = text
+        if (stack.isEmpty()) { visibility = if (text != null) VISIBLE else GONE; invalidate() }
     }
 
     /** Back (-1) or next (+1). [repeat] counts the key's auto-repeats while held. */
@@ -413,8 +433,25 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val curvePath = Path()
 
+    private val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(235, 10, 12, 22) }
+    private val bannerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; typeface = Typeface.DEFAULT_BOLD }
+
+    private fun drawBanner(c: Canvas, t: String) {
+        val w = width.toFloat(); val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val unit = minOf(w, h * 0.6f)
+        val pad = unit * 0.05f
+        bannerPaint.textSize = unit * 0.064f
+        val textW = (w - pad * 6).toInt().coerceAtLeast(1)
+        val layout = StaticLayout.Builder.obtain(t, 0, t.length, bannerPaint, textW).setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        val boxH = layout.height + pad * 2
+        r.set(pad * 2, (h - boxH) / 2f, w - pad * 2, (h + boxH) / 2f)
+        c.drawRoundRect(r, pad, pad, bannerBg)
+        c.save(); c.translate(pad * 3, (h - layout.height) / 2f); layout.draw(c); c.restore()
+    }
+
     override fun onDraw(c: Canvas) {
-        val s = stack.lastOrNull() ?: return
+        val s = stack.lastOrNull() ?: run { bannerText?.let { drawBanner(c, it) }; return }
         val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val unit = minOf(w, h * 0.6f)
@@ -447,7 +484,9 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             s.helpRoomW = textW
         }
         val helpRoom = if (s.page.graph != null) maxOf(helpH, s.helpRoom) else helpH
-        val baseH = pad + titleH + shown * rowH + pad * 0.5f + helpRoom + hintH + pad
+        val heatText = host.heatLine
+        val heatH = if (heatText != null) small * 1.5f else 0f
+        val baseH = pad + titleH + shown * rowH + pad * 0.5f + helpRoom + heatH + hintH + pad
         // the curve picture takes what room is left, up to a fair size; too small and it is left out
         val graphSide = s.page.graph?.let { minOf(w - pad * 4, unit * 0.62f, h - baseH - pad * 3) }?.takeIf { it >= unit * 0.25f } ?: 0f
         val panelH = baseH + if (graphSide > 0f) graphSide + pad * 0.6f else 0f
@@ -514,6 +553,14 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         if (g != null && graphSide > 0f) {
             drawCurves(c, g, (w - graphSide) / 2f, y, graphSide, s.index - g.firstPoint)
             y += graphSide + pad * 0.6f
+        }
+        if (heatText != null) {
+            dim.textSize = small * 0.8f
+            val keep = dim.color
+            dim.color = Color.rgb(255, 196, 94)
+            c.drawText(TextUtils.ellipsize(heatText, dim, right - left - pad * 2, TextUtils.TruncateAt.END).toString(), left + pad, y + small * 1.1f, dim)
+            dim.color = keep
+            y += heatH
         }
         dim.textSize = small
         val hint = when {

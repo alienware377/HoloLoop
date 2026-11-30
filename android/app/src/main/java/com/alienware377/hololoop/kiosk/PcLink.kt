@@ -111,6 +111,8 @@ class PcLink(private val context: Context, private val prefs: LoopPrefs) {
     class HttpError(val code: Int, msg: String) : Exception(msg)
     /** No room, no drive, or a drive that can't hold the file; the message is for people. */
     class StorageError(msg: String) : Exception(msg)
+    /** Stopped on purpose (the phone is warm); whatever was written is saved and the download carries on later. */
+    class Held : Exception("held back while the phone cools")
 
     /**
      * The file system of the drive a path is on. /storage/<id> itself is a FUSE layer, so look for
@@ -214,7 +216,8 @@ class PcLink(private val context: Context, private val prefs: LoopPrefs) {
     }
 
     /** Download (or finish downloading) one file. Resumes from a .part file. */
-    fun download(it: LoopItem, onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean): File {
+    fun download(it: LoopItem, onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean, hold: () -> Boolean = { false }): File {
+        if (hold()) throw Held()
         localFile(it).let { f -> if (f.exists() && f.length() == it.size) return f }
         val target = downloadDir() ?: throw StorageError("The flash drive isn't plugged in. Plug it back in, or pick This phone under Video storage.")
         val out = File(target, localFile(it).name)
@@ -246,25 +249,29 @@ class PcLink(private val context: Context, private val prefs: LoopPrefs) {
         val code = c.responseCode
         if (code == 416) { c.disconnect(); part.delete(); throw HttpError(code, "download restarts from the beginning") }
         if (code == 200) have = 0 else if (code != 206) { c.disconnect(); throw HttpError(code, "download failed (HTTP $code)") }
-        RandomAccessFile(part, "rw").use { raf ->
-            raf.setLength(have); raf.seek(have)
-            c.inputStream.use { input ->
-                val buf = ByteArray(1 shl 16)
-                var last = 0L
-                while (true) {
-                    if (cancelled()) throw InterruptedException("cancelled")
-                    val n = input.read(buf); if (n < 0) break
-                    try { raf.write(buf, 0, n) } catch (e: java.io.IOException) {
-                        if (target != phoneDir && have + n >= (4L shl 30) - 1) throw StorageError(FAT32_FULL.format(it.name))
-                        throw e
+        try {
+            RandomAccessFile(part, "rw").use { raf ->
+                raf.setLength(have); raf.seek(have)
+                c.inputStream.use { input ->
+                    val buf = ByteArray(1 shl 16)
+                    var last = 0L
+                    while (true) {
+                        if (cancelled()) throw InterruptedException("cancelled")
+                        // the chunk in hand is written, then everything is flushed to the drive and the file closed
+                        if (hold()) { raf.fd.sync(); throw Held() }
+                        val n = input.read(buf); if (n < 0) break
+                        try { raf.write(buf, 0, n) } catch (e: java.io.IOException) {
+                            if (target != phoneDir && have + n >= (4L shl 30) - 1) throw StorageError(FAT32_FULL.format(it.name))
+                            throw e
+                        }
+                        have += n
+                        val now = System.currentTimeMillis()
+                        if (now - last > 500) { last = now; onProgress(have, it.size) }
                     }
-                    have += n
-                    val now = System.currentTimeMillis()
-                    if (now - last > 500) { last = now; onProgress(have, it.size) }
                 }
+                raf.fd.sync()
             }
-        }
-        c.disconnect()
+        } finally { c.disconnect() }
         if (have != it.size) throw HttpError(0, "download stopped early (${have}/${it.size})")
         if (out.exists()) out.delete()
         if (!part.renameTo(out)) throw HttpError(0, "could not save ${out.name}")

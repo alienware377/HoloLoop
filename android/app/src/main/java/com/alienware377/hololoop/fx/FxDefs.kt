@@ -355,8 +355,14 @@ class FxState(val on: Boolean = true, private val values: Map<String, Int> = emp
 
     /** Whether something moves by itself, so the picture has to be redrawn over time. */
     val animated: Boolean by lazy {
-        active.any { k -> k.startsWith("g_") || k == "bokeh" || k == "grain" }
+        active.any { k -> isMoving(k) }
     }
+
+    private fun isMoving(key: String) = key.startsWith("g_") || key == "bokeh" || key == "grain"
+
+    /** The same with the filters that move by themselves left out (they keep the Go drawing between video frames). */
+    fun calmed(): FxState =
+        if (!animated) this else FxDefs.FILTERS.filter { isMoving(it.key) }.fold(this) { s, f -> s.reset(f) }
 
     /** Anything set at all, whether or not filters are switched on. */
     val anySet: Boolean get() = FxDefs.FILTERS.any { it.isSet(this) }

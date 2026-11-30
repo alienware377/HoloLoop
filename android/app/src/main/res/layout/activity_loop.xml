@@ -191,6 +191,15 @@
                 android:textColor="#98A0B3"
                 android:textSize="13sp" />
 
+            <TextView
+                android:id="@+id/heatLine"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textColor="#FFC45E"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/storageBtn"
                 style="@style/Widget.Material3.Button.OutlinedButton"
@@ -456,6 +465,21 @@
                     android:stepSize="1"
                     android:valueFrom="12"
                     android:valueTo="45" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/heatBtn"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" />
+
+                <TextView
+                    android:id="@+id/heatStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textColor="#98A0B3"
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/lensAlignLabel"
