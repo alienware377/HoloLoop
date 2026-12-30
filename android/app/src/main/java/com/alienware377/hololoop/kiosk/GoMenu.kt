@@ -19,6 +19,7 @@ import com.alienware377.hololoop.fx.FxMath
 import com.alienware377.hololoop.fx.FxState
 import com.alienware377.hololoop.model.DepthCurve
 import com.alienware377.hololoop.model.Look
+import com.alienware377.hololoop.model.Turns
 
 /**
  * The menu on the Go itself (3D settings and video filters), run from its three buttons
@@ -57,6 +58,23 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         var volume: Int
         /** How much of the 3D shows through this menu's background, 0..90 %. */
         var menuSeeThrough: Int
+        /** The name of the video playing now, null when nothing is. */
+        val nowPlaying: String?
+        /** The playing video's framing (one of [FRAMES]), null when nothing that can be framed plays. */
+        val frameNow: String?
+        /** The framing the PC has for the playing video. */
+        val framePc: String?
+        /** True when this phone picked the playing video's framing. */
+        val frameOwn: Boolean
+        /** null: as on the PC. */
+        fun setFrameNow(mode: String?)
+        /** How often the playing video turns on this phone (0 Normal, 1 More, 2 Most), -1: as for all videos. */
+        val turnOwn: Int
+        fun setTurnOwn(v: Int)
+        /** How often all videos turn on this phone, -1: as on the PC. */
+        var turnAll: Int
+        /** How often the PC turns the playing video. */
+        val turnPc: Int
         /** Puts the Go to sleep until any button is pressed. */
         fun sleepNow()
         /** Some input reached the menu (to restart its close timer). */
@@ -150,6 +168,7 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             PageRow("Filters", { if (host.fx.on) "On" else "Off" }, null) { filtersPage() },
             PageRow("Cool mode", { host.coolingFps?.let { "$it fps (cooling)" } ?: if (host.coolMode) "${host.coolFps} fps" else "Off" }, "Shows fewer video frames a second, so the phone runs cooler.") { coolPage() },
             PageRow("Playback", { if (host.shuffle) "Shuffle" else "In order" }, null) { playbackPage() },
+            PageRow("This video", { host.frameNow?.let(::frameName) }, "How the video playing now fits the screen, and how often it turns.") { videoPage() },
             PageRow("Lens", { if (host.lensAlign == 0 && host.lensBoost == 100 && !host.lensFlip) "Off" else "On" }, "For a magnifying lens in front of the Go.") { lensPage() },
             ValueRow("Menu see-through", "How much of the 3D shows through behind this menu.",
                 Adjust(0, 90, false, { host.menuSeeThrough }, { host.menuSeeThrough = it }, { "$it%" }, step = 5)),
@@ -174,6 +193,24 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
             choiceRow("Order", null, listOf("In order", "Shuffle"), { if (host.shuffle) 1 else 0 }, { host.shuffle = it == 1 }),
             choiceRow("Sound", null, listOf("Off", "On"), { if (host.soundOn) 1 else 0 }, { host.soundOn = it == 1 }),
             ValueRow("Volume", null, Adjust(0, 100, false, { host.volume }, { host.volume = it }, { "$it%" }, step = 5)),
+        ) + endRows()
+    }
+
+    private fun frameName(f: String?) = FRAMES.firstOrNull { it.first == f }?.second ?: "Follow"
+
+    /** The playing video's framing and turning, kept on this phone; the PC's choice is the first one. */
+    private fun videoPage() = Page("This video") {
+        if (host.frameNow == null) return@Page listOf<Row>(ActionRow("Nothing playing that can be framed") {}) + endRows()
+        val all = if (host.turnAll >= 0) Turns.NAMES[host.turnAll] else Turns.NAMES[host.turnPc.coerceIn(0, 2)]
+        listOf<Row>(
+            ValueRow("Framing", "PC: ${frameName(host.framePc)}. $FRAME_HELP", Adjust(0, FRAMES.size, true,
+                { if (!host.frameOwn) 0 else FRAMES.indexOfFirst { it.first == host.frameNow } + 1 },
+                { v -> host.setFrameNow(if (v == 0) null else FRAMES[v - 1].first) },
+                { v -> if (v == 0) "From the PC" else FRAMES[v - 1].second })),
+            ValueRow("Turning", "As for all is $all now. $TURN_HELP", Adjust(0, 3, true, { host.turnOwn + 1 }, { v -> host.setTurnOwn(v - 1) },
+                { v -> if (v == 0) "As for all" else Turns.NAMES[v - 1] })),
+            ValueRow("All videos", "How often every video turns on this phone. $TURN_HELP", Adjust(0, 3, true, { host.turnAll + 1 }, { v -> host.turnAll = v - 1 },
+                { v -> if (v == 0) "From the PC" else Turns.NAMES[v - 1] })),
         ) + endRows()
     }
 
@@ -486,7 +523,9 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         val helpRoom = if (s.page.graph != null) maxOf(helpH, s.helpRoom) else helpH
         val heatText = host.heatLine
         val heatH = if (heatText != null) small * 1.5f else 0f
-        val baseH = pad + titleH + shown * rowH + pad * 0.5f + helpRoom + heatH + hintH + pad
+        val playing = host.nowPlaying?.takeIf { it.isNotBlank() }
+        val playingH = if (playing != null) small * 1.45f else 0f
+        val baseH = pad + titleH + playingH + shown * rowH + pad * 0.5f + helpRoom + heatH + hintH + pad
         // the curve picture takes what room is left, up to a fair size; too small and it is left out
         val graphSide = s.page.graph?.let { minOf(w - pad * 4, unit * 0.62f, h - baseH - pad * 3) }?.takeIf { it >= unit * 0.25f } ?: 0f
         val panelH = baseH + if (graphSide > 0f) graphSide + pad * 0.6f else 0f
@@ -502,6 +541,12 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         val crumbs = stack.joinToString("  >  ") { it.page.title }
         c.drawText(TextUtils.ellipsize(crumbs, text, right - left - pad * 2, TextUtils.TruncateAt.START).toString(), left + pad, y + big * 1.1f, text)
         y += titleH
+        // the video playing now, on every page
+        if (playing != null) {
+            dim.textSize = small
+            c.drawText(TextUtils.ellipsize("Playing: $playing", dim, right - left - pad * 2, TextUtils.TruncateAt.MIDDLE).toString(), left + pad, y + small * 0.6f, dim)
+            y += playingH
+        }
 
         for (i in s.top until s.top + shown) {
             val row = rows[i]
@@ -643,6 +688,11 @@ class GoMenu(context: Context, private val host: Host) : View(context) {
         /** Curve colours: all, red, green, blue. */
         val CURVE_COLORS = intArrayOf(Color.WHITE, Color.rgb(255, 96, 96), Color.rgb(96, 220, 120), Color.rgb(110, 160, 255))
         const val EDIT_HELP = "Back and next change it. Press play when done."
+        /** The framings, as on the PC's video list. */
+        val FRAMES = listOf("auto" to "Follow", "fit" to "Whole", "turnfit" to "Whole, turned",
+            "fill" to "Fill", "rotate" to "Turn upright", "rotatebig" to "Turn, close-ups")
+        const val FRAME_HELP = "Follow pans with the person, Whole shows it all, Whole, turned stands it tall, Fill crops the middle, Turn keeps people upright."
+        const val TURN_HELP = "More stays turned longer, Most turns whole shots. For the Turn framings."
         const val DEPTH_HELP = "Left dots move far things, right dots move near things. Up brings them closer, down pushes them back."
         /** Where the depth curve's nine points sit across the graph. */
         val DEPTH_X = FloatArray(DepthCurve.N) { it / (DepthCurve.N - 1f) }

@@ -383,6 +383,7 @@ api.on('player:load', (next) => {
   if (item && fade > 0) { fadeTarget = 0; pendingEndAfterFade = () => startItem(next); }
   else startItem(next);
 });
+api.on('player:framing', (f) => { if (item && item.kind === 'rgbd') { item.framing = f.framing; item.frame = f.frame; } });
 api.on('player:black', () => {
   fadeTarget = 0;
   pendingEndAfterFade = () => { stopVideo(video()); item = null; haveFrame = false; api.send('player:blacked', {}); };

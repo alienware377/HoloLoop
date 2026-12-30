@@ -82,6 +82,14 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
     private val fmap = FloatArray(11)
     private var loggedFramingFor: HologramItem? = null
 
+    /** A framing picked while a video plays (the Go menu): used instead of the item's own while that item is on. */
+    class LiveFraming(val id: String?, val framing: com.alienware377.hololoop.model.Framing?, val mode: String)
+    @Volatile var liveFraming: LiveFraming? = null
+        set(v) { field = v; poke() }
+    private var loggedLive: LiveFraming? = null
+    private fun liveFor(item: HologramItem) = liveFraming?.takeIf { it.id == item.id }
+    private fun frameModeOf(item: HologramItem) = liveFor(item)?.mode ?: item.frameMode
+
     /** Swap the displayed hologram; texture is (re)built on the GL thread. */
     fun setItem(item: HologramItem?) { if (item == null) { pendingItem = null; clearRequested = true } else { clearRequested = false; pendingItem = item }; poke() }
 
@@ -199,14 +207,16 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
 
     /** The RGBD framing for this moment into [fmap]: crop, pan, zoom, or a quarter turn to keep people upright. */
     private fun updateFraming(item: HologramItem, tex: HologramTexture) {
-        val fr = item.framing
+        val live = liveFor(item)
+        val fr = if (live != null) live.framing else item.framing
+        val mode = live?.mode ?: item.frameMode
         val colorAspect = rgbdColorAspect(item, tex)
-        if (fr != null) fr.mapAt((tex as? VideoTexture)?.mediaTimeSec() ?: 0f, item.frameMode, colorAspect * 1000f, 1000f, fmap)
-        else if (item.frameMode == "turnfit") com.alienware377.hololoop.model.Framing.turnFitWhole(colorAspect, fmap)
+        if (fr != null) fr.mapAt((tex as? VideoTexture)?.mediaTimeSec() ?: 0f, mode, colorAspect * 1000f, 1000f, fmap)
+        else if (mode == "turnfit") com.alienware377.hololoop.model.Framing.turnFitWhole(colorAspect, fmap)
         else com.alienware377.hololoop.model.Framing.identity(colorAspect, fmap)
-        if (item !== loggedFramingFor) {
-            loggedFramingFor = item
-            android.util.Log.i("HoloLoop", "framing ${if (fr != null) "on" else "none"} mode=${item.frameMode} map=${fmap.joinToString { "%.3f".format(it) }}")
+        if (item !== loggedFramingFor || live !== loggedLive) {
+            loggedFramingFor = item; loggedLive = live
+            android.util.Log.i("HoloLoop", "framing ${if (fr != null) "on" else "none"} mode=$mode${if (live != null) " (picked on the Go)" else ""} map=${fmap.joinToString { "%.3f".format(it) }}")
         }
     }
 
@@ -231,7 +241,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
         // quad size on the panel: whole picture (letterbox) or fill (crop), then zoom
         val deviceAspect = calibration.screenAspect
         // RGBD framing: [fmap], worked out in onDrawFrame
-        val turnFit = isRgbd && item.frameMode == "turnfit"
+        val turnFit = isRgbd && frameModeOf(item) == "turnfit"
         val contentAspect = if (isRgbd) fmap[6] else item.viewAspect
         val wider = contentAspect > deviceAspect
         // fit: the long side touches the edges; fill: the short side does

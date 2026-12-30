@@ -10,6 +10,7 @@ function defaults() {
     look: { depthiness: 0.32, focus: 0.5, fit: 'fit', zoom: 1, iterations: 14, filterEdge: true, depthInvert: false, edgeFix: 2, steady: 1, steadyMove: 1,   // edgeFix 2 = clean + fill gaps (0 = the original look)
       depthCurve: { on: false, pts: DC_IDENTITY.slice() } },   // nine dots, per mille of depth (ui/depthcurve.js); off keeps them
     audio: { volume: 0.8, muted: false },
+    framing: { turn: 0 },                     // turn to stand tall: 0 as worked out, 1 more often, 2 most often (main/turns.js)
     phone: { compress: false, mbps: 4 },      // smaller copies for the phone, Mbit/s
     convert: { enabled: true, when: 'anytime', maxLong: 1280, depthLong: 518, depthModel: 'standard', backend: 'auto', cacheDir: P.defaultCache },
     sleep: {

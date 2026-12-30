@@ -238,7 +238,7 @@ app.whenReady().then(async () => {
   screen.on('display-added', () => setTimeout(placePlayer, 1500));
   screen.on('display-removed', () => setTimeout(placePlayer, 1500));
   screen.on('display-metrics-changed', () => setTimeout(placePlayer, 800));
-  config.onChange(() => { sendPlayer('player:look', config.get().look); });
+  config.onChange(() => { sendPlayer('player:look', config.get().look); playback.refreshFraming(); });
 
   converter.start(convertAllowed);
   phonecopy.start(convertAllowed);

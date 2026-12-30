@@ -66,6 +66,7 @@ function play(it) {
   const pi = playerItem(it);
   log.info(`play ${it.name} (${pi.kind}${pi.startAt ? ' from ' + Math.round(pi.startAt) + 's' : ''})`);
   send('player:load', pi);
+  shownView = { id: it.id, k: (it.frame || 'rotatebig') + '|' + library.turnLevel(it) };
   if (pi.still) {
     imageTimer = setTimeout(() => { if (st.currentId === it.id) next(); }, (config.get().playlist.imageSeconds || 20) * 1000);
   }
@@ -144,10 +145,22 @@ function onStalled(d) {
   if (!it) return next();
   const pi = playerItem(it); pi.startAt = Math.max(0, (d?.t || 0) - 1);
   send('player:load', pi);
+  shownView = { id: it.id, k: (it.frame || 'rotatebig') + '|' + library.turnLevel(it) };
+}
+
+// A new framing choice or turn level for the video on now reaches the player at once.
+let shownView = null;
+function refreshFraming() {
+  const it = st.currentId && library.find(st.currentId);
+  if (!it || !st.playing) return;
+  const k = (it.frame || 'rotatebig') + '|' + library.turnLevel(it);
+  if (shownView && shownView.id === it.id && shownView.k !== k) { const pi = playerItem(it); send('player:framing', { framing: pi.framing, frame: pi.frame }); }
+  shownView = { id: it.id, k };
 }
 
 // Library changed: if nothing is playing, or the current item went away, move on.
 function onLibrary() {
+  refreshFraming();
   if (st.asleep || !st.active) return;
   const cur = st.currentId && library.find(st.currentId);
   if (!st.currentId || !cur || !library.playable(cur)) {
@@ -159,4 +172,4 @@ function onLibrary() {
 function attach(sendFn) { send = sendFn; }
 function onState(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
-module.exports = { attach, state, isActive: () => st.active, next, prev, playId, play, pickNext, setAsleep, setActive, pause, resume, onStarted, onEnded, onProgress, onError, onStalled, onLibrary, onState, playerItem };
+module.exports = { attach, state, isActive: () => st.active, next, prev, playId, play, pickNext, setAsleep, setActive, pause, resume, onStarted, onEnded, onProgress, onError, onStalled, onLibrary, onState, playerItem, refreshFraming };

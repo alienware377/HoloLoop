@@ -119,6 +119,7 @@ class HologramPresentation(
         if (::renderer.isInitialized) renderer.setItem(newItem)
     }
 
+    fun setLiveFraming(f: com.alienware377.hololoop.gl.LenticularRenderer.LiveFraming?) { if (::renderer.isInitialized) renderer.liveFraming = f }
     fun setPaused(paused: Boolean) { if (::renderer.isInitialized) renderer.setPaused(paused) }
     fun setVolume(v: Float) { if (::renderer.isInitialized) renderer.setVolume(v) }
     fun seekBy(ms: Long) { if (::renderer.isInitialized) renderer.seekBy(ms) }

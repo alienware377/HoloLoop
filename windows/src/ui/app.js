@@ -128,6 +128,17 @@ function frameBits(it) {
     <option value="rotatebig" ${it.frame === 'rotatebig' ? 'selected' : ''}>Auto + turn for sideways people and close-ups</option></select>`;
 }
 
+// How often a turning video turns to stand tall (main/turns.js); the first choice follows the one for all videos.
+const TURNS = ['Normal', 'More', 'Most'];
+const TURN_TIP = 'More: stays turned through short upright moments and turns whole shot starts and ends. Most: also turns every shot that turns for a part of it, and wide shots. Works on the framing already made.';
+function turnBits(it) {
+  if (it.kind === 'quilt' || it.status !== 'ready' || !['rotate', 'rotatebig'].includes(it.frame)) return '';
+  const def = TURNS[S.config.framing?.turn || 0];
+  return `<select class="framesel" data-turn="${it.id}" title="${TURN_TIP}">
+    <option value="" ${it.turn == null ? 'selected' : ''}>Turning: as set (${def})</option>
+    ${TURNS.map((l, v) => `<option value="${v}" ${it.turn === v ? 'selected' : ''}>Turning: ${l}</option>`).join('')}</select>`;
+}
+
 // Depth detail for one video; the first choice follows the setting on the Making 3D page.
 const DETAIL = [['quick', 'Quick', 392], ['balanced', 'Balanced', 518], ['fine', 'Fine', 700]];
 function qualityBits(it) {
@@ -213,7 +224,7 @@ function pageLibrary() {
       <div class="thumb" style="background-image:url('/thumb/${it.id}')"></div>
       <div style="min-width:0">
         <div class="name" title="${esc(it.path)}">${esc(it.name)}</div>
-        <div class="sub">${statusChip(it)}${it.duration ? `<span>${fmtTime(it.duration)}</span>` : ''}${it.status === 'converting' && it.eta ? `<span>${fmtEta(it.eta)}</span>` : ''}${redoBit(it)}${phoneBit(it)}${frameBits(it)}${qualityBits(it)}${modelBits(it)}</div>
+        <div class="sub">${statusChip(it)}${it.duration ? `<span>${fmtTime(it.duration)}</span>` : ''}${it.status === 'converting' && it.eta ? `<span>${fmtEta(it.eta)}</span>` : ''}${redoBit(it)}${phoneBit(it)}${frameBits(it)}${turnBits(it)}${qualityBits(it)}${modelBits(it)}</div>
         ${it.status === 'converting' || it.redo === 'working' ? `<div class="pbar"><i style="width:${Math.floor((it.progress || 0) * 100)}%"></i></div>` : ''}
         ${(it.status === 'failed' || it.redo === 'failed') && it.error ? `<div class="err">${esc(it.error.split('\n')[0].slice(0, 180))}</div>` : ''}
       </div>
@@ -231,6 +242,7 @@ function pageLibrary() {
     <p class="lede">Everything here plays on a loop, ${S.config.playlist.order === 'shuffle' ? 'shuffled' : 'in this order'}. Plain videos get a 3D copy made first; quilts and RGBD files are ready right away.</p>
     <div class="btns" style="margin:-6px 0 18px">
       <button class="ghost${S.config.playlist.order === 'shuffle' ? ' on' : ''}" data-act="shuffle">${ico('shuffle')}${S.config.playlist.order === 'shuffle' ? 'Shuffle: on' : 'Shuffle: off'}</button>
+      <select class="framesel" data-cfgsel="framing.turn" title="${TURN_TIP}">${TURNS.map((l, v) => `<option value="${v}" ${(S.config.framing?.turn || 0) === v ? 'selected' : ''}>Turning for all videos: ${l}</option>`).join('')}</select>
       <button class="primary" data-act="addFiles">${ico('plus')}Add videos</button>
       <button class="ghost" data-act="addFolder">${ico('folder')}Watch a folder</button>
       <button class="ghost" data-act="rescan">${ico('refresh')}Check folders now</button>
@@ -751,6 +763,7 @@ document.addEventListener('change', (e) => {
   if (t.dataset.range) { setCfg(t.dataset.range, Number(t.value)); busyUntil = Date.now() + 600; }
   if ('startup' in t.dataset) api('/api/config', { patch: { startup: { withWindows: t.checked } } }).catch((er) => toast(er.message));
   if (t.dataset.frame) lib('frame', { id: t.dataset.frame, frame: t.value });
+  if (t.dataset.turn) lib('turn', { id: t.dataset.turn, turn: t.value === '' ? null : Number(t.value) });
   if (t.dataset.quality) lib('quality', { id: t.dataset.quality, quality: t.value || null });
   if (t.dataset.model) lib('model', { id: t.dataset.model, model: t.value || null });
   if (t.dataset.cfgsel) {

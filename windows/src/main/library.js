@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { P, writeJson, readJson } = require('./paths');
 const { VERSION } = require('../convert/version');
+const { reshape } = require('./turns');
 
 const VIDEO = new Set(['.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v', '.wmv', '.ts', '.mts', '.m2ts', '.mpg', '.mpeg', '.flv', '.3gp']);
 const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif']);
@@ -176,6 +177,7 @@ function mergeMoved() {
         if (it.look && !twin.look) twin.look = it.look;
         if (it.quality && !twin.quality) twin.quality = it.quality;
         if (it.model && !twin.model) twin.model = it.model;
+        if (it.turn != null && twin.turn == null) twin.turn = it.turn;
         if (it.resumeAt && !twin.resumeAt) twin.resumeAt = it.resumeAt;
         continue;                                   // drop the stale entry
       }
@@ -247,12 +249,54 @@ function reorder(ids) {
 
 function playable(it) { return it.enabled && it.status === 'ready'; }
 
-// What the players get: 'rotatebig' is 'rotate' with the turn track that also turns
-// for close-ups, so the PC player and the phone need nothing new for it.
-function view(it, framing) {
-  const frame = it.frame || 'rotatebig';
-  if (frame !== 'rotatebig') return { frame, framing };
-  return { frame: 'rotate', framing: framing && framing.rotBig ? Object.assign({}, framing, { rot: framing.rotBig }) : framing };
+// How often a video turns: its own choice, else the one for all videos (0 Normal, 1 More, 2 Most).
+function turnLevel(it) {
+  if (it.turn === 0 || it.turn === 1 || it.turn === 2) return it.turn;
+  const t = require('./config').get().framing?.turn;
+  return t === 1 || t === 2 ? t : 0;
 }
 
-module.exports = { view, load, get, save, onChange, addPaths, addFolder, removeFolder, rescan, find, patchItem, removeItem, move, reorder, playable, classify, cachePathFor, QUALITY, DEPTH_MODELS };
+// The turn of a track at time t (keys hold until the next one).
+function turnAt(keys, t) {
+  let lo = 0, hi = keys.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (keys[m][0] <= t) lo = m; else hi = m - 1; }
+  return keys[lo][1];
+}
+
+// Each video turns one way only, so the picture never flips upside down from one turn to the next.
+// The way is the one that shows the person upright for longer. A turn in the upright track (real) means
+// the person lies that way in the picture; a turn the shown track only adds for a close-up of someone
+// already upright leaves them on their side either way, so it counts for clockwise, the preferred way.
+// A key that turns the other way becomes a turn this way over the same stretch of picture (the window
+// centre mirrors). The stored tracks keep both ways for the body tracker.
+function oneWay(keys, real, duration) {
+  const times = [...new Set([...keys.map((k) => k[0]), ...(real || []).map((k) => k[0])])].sort((a, b) => a - b);
+  let cw = 0, ccw = 0;
+  for (let i = 0; i < times.length; i++) {
+    const a = times[i], len = (i + 1 < times.length ? times[i + 1] : Math.max(a, duration || 0)) - a;
+    const shown = turnAt(keys, a);
+    if (!shown) continue;
+    const r = real && real.length ? turnAt(real, a) : shown;
+    if ((r || 90) === 90) cw += len; else ccw += len;
+  }
+  const way = ccw > cw ? -90 : 90;
+  return keys.map((k) => (k[1] === -way ? [k[0], way, +(1 - k[2]).toFixed(4), k[3]] : k));
+}
+
+// What the players get: 'rotatebig' is 'rotate' with the turn track that also turns
+// for close-ups, so the PC player and older phones need nothing new for it. The shown
+// turn track is turned one way and changed for the turn level. rotPlain and rotBig are
+// the two saved tracks turned one way, and frameSet and turn say what was picked, so a
+// phone can choose for itself (model/Turns.kt).
+function view(it, framing) {
+  const frame = it.frame || 'rotatebig', turn = turnLevel(it);
+  const mode = frame === 'rotatebig' ? 'rotate' : frame;
+  if (!framing || !Array.isArray(framing.rot) || !framing.rot.length) return { frame: mode, frameSet: frame, turn, framing };
+  const dur = it.meta && it.meta.duration;
+  const plain = oneWay(framing.rot, framing.rot, dur);
+  const big = Array.isArray(framing.rotBig) && framing.rotBig.length ? oneWay(framing.rotBig, framing.rot, dur) : null;
+  const rot = mode === 'rotate' ? reshape(frame === 'rotatebig' && big ? big : plain, framing, turn, dur) : framing.rot;
+  return { frame: mode, frameSet: frame, turn, framing: Object.assign({}, framing, { rot, rotPlain: plain }, big ? { rotBig: big } : {}) };
+}
+
+module.exports = { view, turnLevel, load, get, save, onChange, addPaths, addFolder, removeFolder, rescan, find, patchItem, removeItem, move, reorder, playable, classify, cachePathFor, QUALITY, DEPTH_MODELS };

@@ -28,6 +28,10 @@ data class LoopItem(
     val cols: Int, val rows: Int, val aspect: Float, val depthLoc: Int,
     val width: Int, val height: Int, val file: String, val size: Long, val duration: Double,
     val frame: String = "auto", val framingJson: String? = null,
+    /** The framing picked on the PC (frame is what older players get: rotatebig plays as rotate). */
+    val frameSet: String = frame,
+    /** How often it turns to stand tall on the PC: 0 Normal, 1 More, 2 Most (see [com.alienware377.hololoop.model.Turns]). */
+    val turn: Int = 0,
     /** The PC is making a smaller copy of this one: keep the big file if we have it, but don't fetch it. */
     val waitCopy: Boolean = false,
 ) {
@@ -36,6 +40,7 @@ data class LoopItem(
         put("cols", cols); put("rows", rows); put("aspect", aspect.toDouble()); put("depthLoc", depthLoc)
         put("width", width); put("height", height); put("file", file); put("size", size); put("duration", duration)
         put("frame", frame); if (framingJson != null) put("framing", JSONObject(framingJson))
+        put("frameSet", frameSet); put("turn", turn)
         put("waitCopy", waitCopy)
     }
 
@@ -47,6 +52,10 @@ data class LoopItem(
             depthLoc = o.optInt("depthLoc", 2), width = o.optInt("width", 0), height = o.optInt("height", 0),
             file = o.optString("file", o.getString("id") + ".mp4"), size = o.optLong("size", 0), duration = o.optDouble("duration", 0.0),
             frame = o.optString("frame", "auto"), framingJson = o.optJSONObject("framing")?.toString(),
+            // a PC from before frameSet sent its close-up turns as plain rotate
+            frameSet = o.optString("frameSet", o.optString("frame", "auto").let { f ->
+                if (f == "rotate" && o.optJSONObject("framing")?.has("rotBig") == true) "rotatebig" else f }),
+            turn = o.optInt("turn", 0).coerceIn(0, 2),
             waitCopy = o.optBoolean("waitCopy", false),
         )
 

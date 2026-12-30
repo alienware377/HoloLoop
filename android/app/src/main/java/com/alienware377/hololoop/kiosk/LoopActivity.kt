@@ -368,6 +368,42 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         findViewById<MaterialButton>(R.id.fxBtn)?.text = getString(R.string.loop_filters) + if (fx.on && fx.active.isNotEmpty()) " (on)" else ""
     }
 
+    // the Go menu's "This video" page: framing and turning picked on this phone, per video
+    override val nowPlaying: String? get() = current?.name
+    private fun frameOf(it: LoopItem) = prefs.frameFor(it.key) ?: it.frameSet
+    private fun turnOf(it: LoopItem) = prefs.turnFor(it.key).takeIf { t -> t >= 0 } ?: prefs.turnAll.takeIf { t -> t >= 0 } ?: it.turn
+    override val frameNow get() = current?.takeIf { it.kind != "quilt" }?.let { frameOf(it) }
+    override val framePc get() = current?.frameSet
+    override val frameOwn get() = current?.let { prefs.frameFor(it.key) != null } == true
+    override fun setFrameNow(mode: String?) { val it = current ?: return; prefs.setFrameFor(it.key, mode); applyFraming() }
+    override val turnOwn get() = current?.let { prefs.turnFor(it.key) } ?: -1
+    override fun setTurnOwn(v: Int) { val it = current ?: return; prefs.setTurnFor(it.key, v); applyFraming() }
+    override var turnAll: Int
+        get() = prefs.turnAll
+        set(v) { prefs.turnAll = v; applyFraming() }
+    override val turnPc get() = current?.turn ?: 0
+
+    /** [it]'s framing and the mode to play it with, as this phone has it (the PC's own when nothing differs). */
+    private fun framingOf(it: LoopItem): Pair<com.alienware377.hololoop.model.Framing?, String> {
+        val f = frameOf(it)
+        val turns = f == "rotate" || f == "rotatebig"
+        val t = if (turns) turnOf(it) else 0
+        val asSent = f == it.frameSet && (!turns || t == it.turn)
+        val fr = com.alienware377.hololoop.model.Framing.parse(it.framingJson, if (asSent) "sent" else if (f == "rotatebig") "big" else "plain", t, it.duration)
+        return fr to (if (f == "rotatebig") "rotate" else f)
+    }
+
+    /** A framing picked in the Go menu shows on the playing video at once. */
+    private fun applyFraming() {
+        val it = current
+        if (it != null) {
+            val (fr, mode) = framingOf(it)
+            presentation?.setLiveFraming(com.alienware377.hololoop.gl.LenticularRenderer.LiveFraming(it.key, fr, mode))
+            Log.i(TAG, "framing for ${it.name}: ${frameOf(it)}, turning ${turnOf(it)}")
+        }
+        goMenu?.refresh()
+    }
+
     // the Go menu's 3D settings: the same as the phone's own, so a change there makes them this phone's
     override val look get() = prefs.look
     override fun editLook(edit: (com.alienware377.hololoop.model.Look) -> com.alienware377.hololoop.model.Look) { lookEditor(edit); refreshLookUi(); goMenu?.refresh() }
@@ -699,8 +735,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             startAtMs = startAt,
             volume = if (prefs.muted) 0f else prefs.volume,
             videoW = it.width, videoH = it.height, id = it.key,
-            framing = com.alienware377.hololoop.model.Framing.parse(it.framingJson), frameMode = it.frame,
-        )
+        ).let { h -> framingOf(it).let { (fr, mode) -> h.copy(framing = fr, frameMode = mode) } }
     }
 
     /**
@@ -721,13 +756,14 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         if (history.lastOrNull() != it.key) { history.addLast(it.key); while (history.size > 200) history.removeFirst() }
         prefs.currentKey = it.key
         p.look = lookNow()
+        p.setLiveFraming(null)
         p.updateItem(hologramFor(it, f, startAt))
         if (it.still) {
             // not while the Go has no picture: the still is put back and gets its time then
             stillRunnable = Runnable { if (current?.key == it.key && playing && presentation != null && !asleep) playNext() }
                 .also { r -> main.postDelayed(r, 20_000) }
         }
-        Log.i(TAG, "play ${it.name}${if (startAt > 0) " from ${startAt / 1000} s" else ""} framing=${it.framingJson?.length ?: 0} chars, frame=${it.frame}")
+        Log.i(TAG, "play ${it.name}${if (startAt > 0) " from ${startAt / 1000} s" else ""} framing=${it.framingJson?.length ?: 0} chars, frame=${frameOf(it)}, turning ${turnOf(it)}")
     }
 
     /**

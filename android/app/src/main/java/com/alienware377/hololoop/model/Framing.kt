@@ -100,13 +100,22 @@ class Framing(
             Framing(floatArrayOf(0f, 0f, 1f, 1f), 1f, 1f, FloatArray(0), FloatArray(0), FloatArray(0), BooleanArray(0),
                 FloatArray(0), IntArray(0), FloatArray(0), BooleanArray(0)).mapAt(0f, "turnfit", aspect * 1000f, 1000f, out)
 
+        private fun keysOf(a: org.json.JSONArray?): List<Turns.Key> = if (a == null) emptyList() else List(a.length()) {
+            val k = a.getJSONArray(it); Turns.Key(k.getDouble(0), k.getDouble(1), k.getDouble(2), k.optInt(3, 0) == 1)
+        }
+
         /** identity map (no framing) for a picture of the given aspect */
         fun identity(aspect: Float, out: FloatArray) {
             out[0] = 1f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 1f; out[5] = 0f
             out[6] = aspect; out[7] = 0f; out[8] = 0f; out[9] = 1f; out[10] = 1f
         }
 
-        fun parse(json: String?): Framing? {
+        /**
+         * [track]: which turn track to use. "sent" is the one the PC sent as it is (already
+         * changed for the PC's turn level); "plain" turns to keep people upright; "big" also turns
+         * for close-ups. Those two are the saved ones, changed here for [turnLevel] (see [Turns]).
+         */
+        fun parse(json: String?, track: String = "sent", turnLevel: Int = 0, duration: Double = 0.0): Framing? {
             if (json.isNullOrBlank()) return null
             return runCatching {
                 val o = JSONObject(json)
@@ -119,13 +128,17 @@ class Framing(
                     t[i] = k.getDouble(0).toFloat(); c[i] = k.getDouble(1).toFloat(); w[i] = k.getDouble(2).toFloat()
                     cut[i] = k.optInt(3, 0) == 1
                 }
-                val rot = o.optJSONArray("rot")
-                val m = rot?.length() ?: 0
-                val rt = FloatArray(m); val rr = IntArray(m); val rc = FloatArray(m); val rcut = BooleanArray(m)
-                for (i in 0 until m) {
-                    val k = rot!!.getJSONArray(i)
-                    rt[i] = k.getDouble(0).toFloat(); rr[i] = k.getInt(1); rc[i] = k.getDouble(2).toFloat(); rcut[i] = k.optInt(3, 0) == 1
+                val plain = o.optJSONArray("rotPlain") ?: o.optJSONArray("rot")
+                val picked = when (track) { "big" -> o.optJSONArray("rotBig") ?: plain; "plain" -> plain; else -> o.optJSONArray("rot") }
+                var rot = keysOf(picked)
+                if (track != "sent" && turnLevel > 0) {
+                    val tall = o.has("panels") && !o.isNull("panels")
+                    val usual = o.optJSONObject("usual")?.optInt("turn", 0) ?: 0
+                    rot = Turns.reshape(rot, keysOf(keys), o.optDouble("minW", 1.0), tall, usual, turnLevel, duration)
                 }
+                val m = rot.size
+                val rt = FloatArray(m); val rr = IntArray(m); val rc = FloatArray(m); val rcut = BooleanArray(m)
+                for (i in 0 until m) { val k = rot[i]; rt[i] = k.t.toFloat(); rr[i] = Math.round(k.a).toInt(); rc[i] = k.b.toFloat(); rcut[i] = k.cut }
                 Framing(FloatArray(4) { ca.getDouble(it).toFloat() }, o.optDouble("minW", 1.0).toFloat(), o.optDouble("rotMinW", 1.0).toFloat(),
                     t, c, w, cut, rt, rr, rc, rcut)
             }.getOrNull()

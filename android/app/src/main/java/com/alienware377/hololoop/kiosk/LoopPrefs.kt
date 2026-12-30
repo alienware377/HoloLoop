@@ -116,6 +116,17 @@ class LoopPrefs(context: Context) {
             }
         }.apply()
 
+    /** This phone's framing for one video (auto, fit, turnfit, fill, rotate, rotatebig), null: as on the PC. */
+    fun frameFor(key: String): String? = p.getString("frame_$key", null)
+    fun setFrameFor(key: String, v: String?) = p.edit().apply { if (v == null) remove("frame_$key") else putString("frame_$key", v) }.apply()
+    /** This phone's turn level for one video (0 Normal, 1 More, 2 Most), -1: as for all videos. */
+    fun turnFor(key: String): Int = p.getInt("turn_$key", -1)
+    fun setTurnFor(key: String, v: Int) = p.edit().apply { if (v < 0) remove("turn_$key") else putInt("turn_$key", v.coerceIn(0, 2)) }.apply()
+    /** The turn level for all videos on this phone, -1: as on the PC. */
+    var turnAll: Int
+        get() = p.getInt("turnAll", -1)
+        set(v) = p.edit().putInt("turnAll", v.coerceIn(-1, 2)).apply()
+
     /** Where long videos were, so a restart continues mid-film. key -> ms */
     fun resumeAt(key: String): Long = p.getLong("resume_$key", 0)
     fun setResume(key: String, ms: Long) { p.edit().putLong("resume_$key", ms).apply() }
