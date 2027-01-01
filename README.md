@@ -24,7 +24,7 @@ The Go's own buttons work: back and next change video (hold to skip through it),
 
 The phone keeps 2 GB free for app updates, so a full library cannot block them. To put the videos and the 3D folder on another drive, use *Move videos to another drive* on the PC: it copies and checks everything before switching over and never deletes the old folders by itself.
 
-The phone watches its own temperature (*Keep the phone cool*, on by default). When it gets warm, downloads wait; when it is hot, the Go is drawn more lightly; when it is too hot, the video pauses until it has cooled. If the Go loses its picture, the phone tries to bring it back and the video carries on where it was.
+The phone watches its own temperature (*Keep the phone cool*, on by default). When it gets warm, downloads wait; when it is hot, the Go is drawn more lightly; when it is too hot, the video pauses until it has cooled. If the Go loses its picture, the phone tries to bring it back and the video carries on where it was. If that keeps happening while the phone and the Go share a charger, try the phone's fast charging off: *Phone fast charging*, under *Cool mode*, opens the page for it.
 
 At sleep time the phone switches the Go's screen fully off, backlight included, and turns it back on when it wakes (the option is under *Sleep* on the phone; Android asks once for access to the Go). While the screen is off only the Go's power button works: pressing it wakes HoloLoop early.
 

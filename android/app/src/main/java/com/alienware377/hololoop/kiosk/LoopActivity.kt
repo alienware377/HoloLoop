@@ -28,6 +28,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -225,6 +226,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         hideSystemBars()
         showStorage()
         findViewById<MaterialSwitch>(R.id.autoStartSwitch)?.isChecked = prefs.autoStart && Settings.canDrawOverlays(this)
+        refreshChargeUi()          // back from the phone's charging page
         goWatch.locked = phoneLocked(); driveGoWatch()
     }
 
@@ -461,6 +463,14 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
     private fun lookNow() = if (heat.cooling) prefs.look.lighter() else prefs.look
     private fun fxFor(s: FxState) = if (heat.cooling) s.calmed() else s
     private var refreshHeatUi: () -> Unit = {}
+    private var refreshChargeUi: () -> Unit = {}
+
+    /** A pause, by hand or for the heat: the video waits and nothing is drawn by itself until it plays again. */
+    private fun applyPause() {
+        val still = paused || heat.pausesVideo
+        presentation?.setPaused(still)
+        presentation?.frozen = still
+    }
 
     /** The heat level changed (or the guard was switched): everything that depends on it follows, and the saved settings stay as they are. */
     private fun heatChanged() {
@@ -470,7 +480,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         applyCool()
         presentation?.look = lookNow()
         presentation?.fx = fxFor(fx)
-        presentation?.setPaused(paused || heat.pausesVideo)
+        applyPause()
         goMenu?.banner(heatBanner())
         refreshCool(); refreshHeatUi(); goMenu?.refresh()
         if (!heatHeld && ::picker.isInitialized && picker.visibility == View.VISIBLE) pickerAdapter.notifyDataSetChanged()
@@ -543,7 +553,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         when {
             asleep -> wakeNow()
             !playing -> resumeOrNext()
-            else -> { paused = !paused; presentation?.setPaused(paused || heat.pausesVideo) }
+            else -> { paused = !paused; applyPause() }
         }
         render()
     }
@@ -631,6 +641,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             it.events = this
             it.keys = ::goKey
             it.fx = fxFor(fx)
+            it.frozen = paused || heat.pausesVideo
             val menu = GoMenu(it.context, this)
             it.overlay = menu
             goMenu = menu
@@ -756,6 +767,7 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
         if (history.lastOrNull() != it.key) { history.addLast(it.key); while (history.size > 200) history.removeFirst() }
         prefs.currentKey = it.key
         p.look = lookNow()
+        p.frozen = heat.pausesVideo
         p.setLiveFraming(null)
         p.updateItem(hologramFor(it, f, startAt))
         if (it.still) {
@@ -1181,6 +1193,18 @@ class LoopActivity : AppCompatActivity(), PlaybackEvents, GoMenu.Host, FxPanel.H
             heatLineView.visibility = if (line != null) View.VISIBLE else View.GONE
         }
         heatBtn.setOnClickListener { keepCool = !prefs.keepCool }
+        val chargeBtn = findViewById<MaterialButton>(R.id.chargeBtn)
+        refreshChargeUi = {
+            chargeBtn.text = when (Charging.fast(this)) {
+                true -> "Phone fast charging: on"
+                false -> "Phone fast charging: off"
+                null -> "Phone charging settings"
+            }
+        }
+        chargeBtn.setOnClickListener {
+            if (!Charging.open(this)) Toast.makeText(this, "This phone has no charging page to open", Toast.LENGTH_SHORT).show()
+        }
+        refreshChargeUi()
         findViewById<MaterialButton>(R.id.goNoticeBtn).setOnClickListener { goPower.askAccess(force = true) }
         refreshHeatUi()
         // lens correction, for a magnifying lens in front of the Go (this phone only)

@@ -38,6 +38,9 @@ class HologramPresentation(
         set(v) { field = v; if (::renderer.isInitialized) renderer.events = v }
     var fx: FxState? = null
         set(v) { field = v; if (::renderer.isInitialized) renderer.fx = v }
+    /** Draw only when something changes (the video is paused). */
+    var frozen = false
+        set(v) { field = v; if (::renderer.isInitialized) renderer.frozen = v }
     /**
      * Cool mode: show at most this many video frames a second (0 = all of them, up to the Go's 60).
      * A faster video skips frames, and the phone runs cooler. Either way the Go is only drawn when
@@ -95,7 +98,7 @@ class HologramPresentation(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         renderer = LenticularRenderer(context).also { it.calibration = calibration; it.look = look; it.events = events; it.fx = fx
-            it.lensPitch = lensPitch; it.lensDepth = lensDepth; it.lensFlip = lensFlip; it.maxFps = fpsCap }
+            it.lensPitch = lensPitch; it.lensDepth = lensDepth; it.lensFlip = lensFlip; it.maxFps = fpsCap; it.frozen = frozen }
         glView = GLSurfaceView(context).apply {
             setEGLContextClientVersion(3)
             setEGLConfigChooser(8, 8, 8, 0, 0, 0)     // no depth or stencil buffer: nothing draws with them

@@ -36,6 +36,12 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
     /** Video filters (HoloLoop), applied to the colour of RGBD pictures. null = none. */
     @Volatile var fx: FxState? = null
         set(v) { field = v; poke() }
+    /**
+     * The video is paused: moving filters stand still, and the Go is drawn only when something is
+     * changed or a newly opened video shows its first frame.
+     */
+    @Volatile var frozen = false
+        set(v) { if (field != v) { field = v; poke() } }
     /** Cool mode: show at most this many video frames a second (0 = all of them). */
     @Volatile var maxFps = 0
         set(v) { field = v; (texture as? VideoTexture)?.maxFps = v }
@@ -45,7 +51,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
     @Volatile var onAnimating: (() -> Unit)? = null
 
     @Volatile private var poked = true
-    /** Moving filters (glitch, bokeh, grain) are on: they need a fresh picture ~30 times a second, even on a still frame. */
+    /** Moving filters (glitch, bokeh, grain) are on: they need a fresh picture ~30 times a second, also on a still picture. */
     @Volatile var animating = false
         private set
     @Volatile private var lastAnimNs = 0L
@@ -56,7 +62,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
 
     /** True when a drawing now would show something new. Safe to call from any thread. */
     fun needsDraw(): Boolean = poked || pendingItem != null || clearRequested || texture?.hasNewFrame == true ||
-        (animating && System.nanoTime() - lastAnimNs > 30_000_000L)
+        (!frozen && animating && System.nanoTime() - lastAnimNs > 30_000_000L)
     @Volatile private var pendingItem: HologramItem? = null
     @Volatile private var clearRequested = false
     private var loggedOnce = false
@@ -171,7 +177,7 @@ class LenticularRenderer(private val context: Context) : GLSurfaceView.Renderer 
             fpsSince = now; frames = 0; passes = 0
         }
 
-        val moving = fxs?.animated == true
+        val moving = !frozen && fxs?.animated == true
         if (moving) lastAnimNs = now
         if (moving != animating) { animating = moving; if (moving) onAnimating?.invoke() }
         val src = if (fxs != null) fxPass.apply(texId, tex.texW, tex.texH, item.depthLoc, fxs) else texId
