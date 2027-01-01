@@ -21,8 +21,8 @@ android {
         applicationId = "com.alienware377.hololoop"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "1.0.9"
         // shown in HoloLoop's screen so a stale install is obvious
         buildConfigField("String", "BUILD_STAMP", "\"" + String.format("%tF %<tR", System.currentTimeMillis()) + "\"")
     }
